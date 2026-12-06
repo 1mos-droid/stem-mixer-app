@@ -28,31 +28,6 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
-
-        ndk {
-            abiFilters.add("arm64-v8a")
-            abiFilters.add("armeabi-v7a")
-            abiFilters.add("x86_64")
-        }
-
-        externalNativeBuild {
-            cmake {
-                arguments("-DANDROID_ARM_MODE=arm", "-DCMAKE_BUILD_TYPE=Release")
-            }
-        }
-    }
-
-    externalNativeBuild {
-        cmake {
-            path = file("../../../core_engine/CMakeLists.txt")
-            version = "3.22.1"
-        }
-    }
-
-    sourceSets {
-        getByName("main") {
-            jniLibs.srcDirs("src/main/jniLibs")
-        }
     }
 
     buildTypes {
