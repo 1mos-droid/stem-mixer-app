@@ -1,227 +1,332 @@
+import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
-import 'engine_binding.dart';
+
 import 'cloud_api.dart';
 
 class MixerTrack {
   final String name;
-  final AudioPlayer player;
   final Color color;
+  final AudioPlayer player = AudioPlayer();
   double volume = 0.8;
-  double pan = 0.0;
-  bool isMuted = false;
+  bool isMuted;
+  bool isSoloed = false;
+  bool isLoaded = false;
+  String? localPath;
 
-  MixerTrack({
-    required this.name,
-    required this.player,
-    required this.color,
-  });
+  MixerTrack(this.name, this.color, {this.isMuted = false});
+
+  bool get isMetronome => name == 'Metronome';
 }
 
+class SongSection {
+  final String label;
+  final Duration start;
+  final Duration end;
+  SongSection(this.label, this.start, this.end);
+}
+
+/// Owns the players and all mixer state. The UI only reads from it and calls
+/// its methods, so there is a single place that decides what each player does.
 class MixerController extends ChangeNotifier {
-  final StemEngine _engine = StemEngine();
-  final CloudEngine _cloudEngine = CloudEngine();
-  
+  static const List<String> noteNames = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+
+  final CloudEngine _cloud = CloudEngine();
+
   final List<MixerTrack> tracks = [
-    MixerTrack(name: 'Vocals', player: AudioPlayer(), color: Colors.pinkAccent),
-    MixerTrack(name: 'Drums', player: AudioPlayer(), color: Colors.orangeAccent),
-    MixerTrack(name: 'Bass', player: AudioPlayer(), color: Colors.purpleAccent),
-    MixerTrack(name: 'Piano', player: AudioPlayer(), color: Colors.lightGreenAccent),
-    MixerTrack(name: 'Guitar', player: AudioPlayer(), color: Colors.yellowAccent),
-    MixerTrack(name: 'Other', player: AudioPlayer(), color: Colors.lightBlueAccent),
-    MixerTrack(name: 'Metronome', player: AudioPlayer(), color: Colors.limeAccent),
+    MixerTrack('Vocals', Colors.pinkAccent),
+    MixerTrack('Drums', Colors.orangeAccent),
+    MixerTrack('Bass', Colors.purpleAccent),
+    MixerTrack('Piano', Colors.lightGreenAccent),
+    MixerTrack('Guitar', Colors.yellowAccent),
+    MixerTrack('Other', Colors.lightBlueAccent),
+    MixerTrack('Metronome', Colors.limeAccent, isMuted: true),
   ];
 
-  bool _isProcessing = false;
-  bool _isLoaded = false;
-  bool _isPlaying = false;
-  String _status = "Ready to separate";
-  Map<String, dynamic> _structureData = {};
-  String? _currentTaskId;
+  bool isProcessing = false;
+  bool isLoaded = false;
+  bool isPlaying = false;
+  String status = 'Import a song to separate it into stems';
+  String? error;
 
-  bool get isProcessing => _isProcessing;
-  bool get isLoaded => _isLoaded;
-  bool get isPlaying => _isPlaying;
-  String get status => _status;
-  bool get isEngineInitialized => _engine.isInitialized;
-  String? get engineLoadError => _engine.loadError;
-  Map<String, dynamic> get structureData => _structureData;
-  String? get currentTaskId => _currentTaskId;
+  int? rootIndex;
+  String scaleType = '';
+  List<dynamic> chords = const [];
+  List<SongSection> sections = const [];
+  SongSection? loopSection;
+
+  double semitones = 0;
+  double speed = 1.0;
+  bool pitchSupported = true;
+
+  String? _taskId;
+  StreamSubscription<Duration>? _positionSub;
+  StreamSubscription<ProcessingState>? _stateSub;
+  Timer? _driftTimer;
+  bool _disposed = false;
+
+  List<MixerTrack> get loadedTracks => tracks.where((t) => t.isLoaded).toList();
+  AudioPlayer? get master => loadedTracks.isEmpty ? null : loadedTracks.first.player;
+  MixerTrack get metronome => tracks.last;
+
+  String get keyLabel {
+    if (rootIndex == null) return '';
+    final i = ((rootIndex! + semitones.round()) % 12 + 12) % 12;
+    return '${noteNames[i]} $scaleType'.trim();
+  }
+
+  String chordAt(Duration position) {
+    final sec = position.inMilliseconds / 1000.0;
+    String current = '';
+    for (final c in chords) {
+      if ((c['time'] as num) <= sec) {
+        current = c['chord'] as String;
+      } else {
+        break;
+      }
+    }
+    return current == 'N/A' ? '' : current;
+  }
+
+  void _set(VoidCallback change) {
+    change();
+    if (!_disposed) notifyListeners();
+  }
+
+  // ------------------------------------------------------------ processing
+
+  Future<void> processFile(String inputPath) async {
+    if (isProcessing) return;
+    await _unload();
+    _set(() {
+      isProcessing = true;
+      error = null;
+      status = 'Uploading…';
+    });
+
+    try {
+      final serverPath = await _cloud.upload(inputPath);
+
+      _set(() => status = 'Separating stems… (this can take a few minutes)');
+      final result = await _cloud.separate(serverPath);
+      _taskId = result.taskId;
+
+      var key = result.key;
+      var chordList = result.chords;
+      var structure = result.structure;
+      if (key == null && chordList.isEmpty) {
+        _set(() => status = 'Analyzing key and chords…');
+        final legacy = await _cloud.legacyAnalysis(serverPath);
+        key = legacy.key;
+        chordList = legacy.chords;
+        structure = legacy.structure;
+      }
+      _applyAnalysis(key, chordList, structure);
+
+      await _loadStems(result.stems);
+      _cloud.cleanup(result.taskId); // files are local now; free the server
+      _taskId = null;
+
+      _set(() {
+        isLoaded = true;
+        status = 'Ready';
+      });
+    } catch (e) {
+      debugPrint('MixerController: $e');
+      await _unload();
+      _set(() {
+        error = e is SocketException ? 'Network error: could not reach the server.' : e.toString();
+        status = 'Something went wrong. Try again.';
+      });
+    } finally {
+      _set(() => isProcessing = false);
+    }
+  }
+
+  void _applyAnalysis(Map<String, dynamic>? key, List<dynamic> chordList, List<dynamic> structure) {
+    rootIndex = key?['root_index'] as int?;
+    final name = key?['key_name'] as String? ?? '';
+    scaleType = name.contains(' ') ? name.substring(name.indexOf(' ') + 1) : '';
+    chords = chordList;
+    sections = [
+      for (final s in structure)
+        SongSection(
+          s['label'].toString(),
+          Duration(milliseconds: ((s['start_time'] as num) * 1000).round()),
+          Duration(milliseconds: ((s['end_time'] as num) * 1000).round()),
+        ),
+    ];
+  }
+
+  /// Stems are downloaded first and played from disk. Seven simultaneous
+  /// network streams kept stalling and drifting apart; local files don't.
+  Future<void> _loadStems(Map<String, String> urls) async {
+    final dir = Directory(p.join((await getTemporaryDirectory()).path, 'stems'));
+    if (dir.existsSync()) dir.deleteSync(recursive: true);
+    dir.createSync(recursive: true);
+
+    final wanted = tracks.where((t) => urls[t.name.toLowerCase()] != null).toList();
+    var done = 0;
+    _set(() => status = 'Downloading stems… 0/${wanted.length}');
+
+    await Future.wait(wanted.map((t) async {
+      final url = urls[t.name.toLowerCase()]!;
+      if (url.endsWith('.m3u8')) {
+        await t.player.setUrl(url); // legacy HLS backend: stream it
+      } else {
+        t.localPath = await _cloud.download(url, dir, t.name.toLowerCase());
+        await t.player.setFilePath(t.localPath!);
+      }
+      t.isLoaded = true;
+      _set(() => status = 'Downloading stems… ${++done}/${wanted.length}');
+    }));
+
+    if (loadedTracks.isEmpty) throw CloudException('No playable stems were returned');
+
+    for (final t in loadedTracks) {
+      await t.player.setLoopMode(LoopMode.off);
+      await t.player.setSpeed(speed);
+    }
+    _applyVolumes();
+    await _applyPitch();
+
+    _positionSub = master!.positionStream.listen(_onPosition);
+    _stateSub = master!.processingStateStream.listen((s) {
+      if (s == ProcessingState.completed) {
+        pause();
+        seek(loopSection?.start ?? Duration.zero);
+      }
+    });
+  }
+
+  Future<void> _unload() async {
+    _driftTimer?.cancel();
+    await _positionSub?.cancel();
+    await _stateSub?.cancel();
+    _positionSub = null;
+    _stateSub = null;
+    for (final t in tracks) {
+      t.isLoaded = false;
+      t.localPath = null;
+      await t.player.stop();
+    }
+    if (_taskId != null) _cloud.cleanup(_taskId!);
+    _taskId = null;
+    isLoaded = false;
+    isPlaying = false;
+    loopSection = null;
+    sections = const [];
+    chords = const [];
+    rootIndex = null;
+  }
+
+  // -------------------------------------------------------------- transport
+
+  void _onPosition(Duration pos) {
+    final loop = loopSection;
+    if (isPlaying && loop != null && pos >= loop.end) seek(loop.start);
+  }
+
+  Future<void> play() async {
+    if (!isLoaded || isPlaying) return;
+    await seek(master!.position);
+    _set(() => isPlaying = true);
+    for (final t in loadedTracks) {
+      t.player.play(); // returns when playback stops, so don't await
+    }
+    _driftTimer = Timer.periodic(const Duration(seconds: 2), (_) => _correctDrift());
+  }
+
+  Future<void> pause() async {
+    _driftTimer?.cancel();
+    _set(() => isPlaying = false);
+    await Future.wait(loadedTracks.map((t) => t.player.pause()));
+  }
+
+  Future<void> togglePlayback() => isPlaying ? pause() : play();
+
+  Future<void> seek(Duration position) async {
+    await Future.wait(loadedTracks.map((t) => t.player.seek(position)));
+  }
+
+  /// Players can slowly slide apart; pull any stragglers back to the master.
+  void _correctDrift() {
+    final m = master;
+    if (m == null || !isPlaying) return;
+    final ref = m.position;
+    for (final t in loadedTracks.skip(1)) {
+      if ((t.player.position - ref).inMilliseconds.abs() > 100) t.player.seek(ref);
+    }
+  }
+
+  void setLoop(SongSection? section) {
+    _set(() => loopSection = section);
+    if (section != null) seek(section.start);
+  }
+
+  // ------------------------------------------------------------------ mixing
+
+  void _applyVolumes() {
+    final anySolo = tracks.any((t) => t.isSoloed && !t.isMetronome);
+    for (final t in tracks) {
+      final silencedBySolo = anySolo && !t.isSoloed && !t.isMetronome;
+      t.player.setVolume(t.isMuted || silencedBySolo ? 0 : t.volume);
+    }
+  }
+
+  void setVolume(MixerTrack t, double v) => _set(() {
+        t.volume = v;
+        _applyVolumes();
+      });
+
+  void toggleMute(MixerTrack t) => _set(() {
+        t.isMuted = !t.isMuted;
+        _applyVolumes();
+      });
+
+  void toggleSolo(MixerTrack t) => _set(() {
+        t.isSoloed = !t.isSoloed;
+        _applyVolumes();
+      });
+
+  void setSpeed(double v) {
+    _set(() => speed = v);
+    for (final t in loadedTracks) {
+      t.player.setSpeed(v);
+    }
+  }
+
+  void setSemitones(double v) {
+    _set(() => semitones = v);
+    _applyPitch();
+  }
+
+  Future<void> _applyPitch() async {
+    if (!pitchSupported) return;
+    final factor = math.pow(2.0, semitones / 12.0).toDouble();
+    try {
+      await Future.wait(loadedTracks.map((t) => t.player.setPitch(factor)));
+    } catch (_) {
+      _set(() => pitchSupported = false); // not available on this platform
+    }
+  }
 
   @override
   void dispose() {
-    for (var track in tracks) {
-      track.player.dispose();
+    _disposed = true;
+    _driftTimer?.cancel();
+    _positionSub?.cancel();
+    _stateSub?.cancel();
+    if (_taskId != null) _cloud.cleanup(_taskId!);
+    for (final t in tracks) {
+      t.player.dispose();
     }
+    _cloud.close();
     super.dispose();
-  }
-
-  bool _isBuffering = false;
-  bool get isBuffering => _isBuffering;
-
-  void setBuffering(bool value) {
-    if (_isBuffering != value) {
-      _isBuffering = value;
-      notifyListeners();
-    }
-  }
-
-  Future<bool> processFile(String inputPath, {Function(String)? onUploadComplete}) async {
-    _isProcessing = true;
-    _isLoaded = false;
-    _status = "Cloud Processing (Pro Suite)...";
-    notifyListeners();
-
-    try {
-      // Step 1: Upload once
-      final serverPath = await _cloudEngine.uploadFile(inputPath);
-      if (serverPath == null) {
-        _status = "Upload failed.";
-        return false;
-      }
-      
-      if (onUploadComplete != null) {
-        onUploadComplete(serverPath);
-      }
-
-      // Step 2: 6-Stem Separation
-      _status = "Separating stems...";
-      notifyListeners();
-      final separationResult = await _cloudEngine.separateAudio(serverPath);
-      if (separationResult == null || separationResult.stems.isEmpty) {
-        _status = "Cloud separation failed.";
-        return false;
-      }
-
-      _currentTaskId = separationResult.taskId;
-      debugPrint("MixerController: Detected Task ID: $_currentTaskId");
-
-      // Step 3: Advanced Metrics
-      _status = "Analyzing song structure...";
-      notifyListeners();
-      _structureData = await _cloudEngine.fetchAdvancedMetrics(serverPath);
-
-      _status = "Initializing streams...";
-      notifyListeners();
-      await _loadStems(separationResult.stems, _structureData['click_track_url'] ?? '');
-      
-      _isLoaded = true;
-      _status = "Mixer Active";
-      return true;
-    } catch (e) {
-      _status = "Error: $e";
-      debugPrint("Process Error: $e");
-      rethrow; 
-    } finally {
-      _isProcessing = false;
-      notifyListeners();
-    }
-  }
-
-  Future<void> _loadStems(Map<String, String> stemUrls, String clickUrl) async {
-    try {
-      final normalizedUrls = {
-        'Vocals': stemUrls['vocals'],
-        'Drums': stemUrls['drums'],
-        'Bass': stemUrls['bass'],
-        'Piano': stemUrls['piano'],
-        'Guitar': stemUrls['guitar'],
-        'Other': stemUrls['other'],
-        'Metronome': clickUrl,
-      };
-
-      // Force Pre-Loading: Replace setAudioSource with explicit load() in parallel
-      await Future.wait(tracks.map((track) async {
-        final url = normalizedUrls[track.name];
-        if (url != null && url.isNotEmpty) {
-          // Set the source without preloading, then call load() explicitly
-          await track.player.setAudioSource(
-            AudioSource.uri(Uri.parse(url)),
-            preload: false,
-          );
-          await track.player.load();
-          
-          await track.player.setVolume(track.isMuted ? 0 : track.volume);
-          await track.player.setLoopMode(LoopMode.one);
-        }
-      }));
-      
-      await Future.wait(tracks.map((t) => t.player.seek(Duration.zero)));
-    } catch (e) {
-      debugPrint("Load Error: $e");
-      rethrow;
-    }
-  }
-
-  void togglePlayback() {
-    if (_isPlaying) {
-      for (var t in tracks) {
-        t.player.pause();
-      }
-    } else {
-      // Sync players before play
-      final masterPos = tracks.first.player.position;
-      for (var t in tracks.skip(1)) {
-        t.player.seek(masterPos);
-      }
-      for (var t in tracks) {
-        t.player.play();
-      }
-    }
-    _isPlaying = !_isPlaying;
-    notifyListeners();
-  }
-
-  void setPlaybackSpeed(double speed) {
-    for (var t in tracks) {
-      t.player.setSpeed(speed);
-    }
-    notifyListeners();
-  }
-
-  void setLoopSection(Duration start, Duration end) {
-    for (var t in tracks) {
-      t.player.setClip(start: start, end: end);
-      t.player.setLoopMode(LoopMode.one);
-    }
-    // Seek to start for immediate effect
-    for (var t in tracks) {
-      t.player.seek(start);
-    }
-    notifyListeners();
-  }
-
-  void stopPlayback() {
-    for (var t in tracks) {
-      t.player.stop();
-      t.player.seek(Duration.zero);
-      t.player.setClip(); // Reset clip
-    }
-    _isPlaying = false;
-    notifyListeners();
-  }
-
-  void setVolume(String trackName, double volume) {
-    final track = tracks.firstWhere((t) => t.name == trackName);
-    track.volume = volume;
-    if (!track.isMuted) {
-      track.player.setVolume(volume);
-    }
-    notifyListeners();
-  }
-
-  void toggleMute(String trackName) {
-    final track = tracks.firstWhere((t) => t.name == trackName);
-    track.isMuted = !track.isMuted;
-    track.player.setVolume(track.isMuted ? 0 : track.volume);
-    notifyListeners();
-  }
-
-  void enableDemoMode() {
-    _engine.enableMockMode();
-    notifyListeners();
   }
 }

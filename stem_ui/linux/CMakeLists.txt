@@ -127,7 +127,3 @@ if(NOT CMAKE_BUILD_TYPE MATCHES "Debug")
     COMPONENT Runtime)
 endif()
 
-# Install the stem engine FFI library
-install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../libstem_engine_ffi.so"
-  DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
-  COMPONENT Runtime)

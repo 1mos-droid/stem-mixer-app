@@ -12,9 +12,9 @@
 ## 🚀 Key Features
 
 ### 🌈 Hybrid Separation Engine
-*   **Local AI Power:** Zero-latency, offline separation using a quantized **ONNX Demucs** model (optimized for ARM64).
 *   **Cloud Pro Suite:** High-fidelity **6-stem separation** (Vocals, Drums, Bass, Piano, Guitar, Other) for the most demanding audio projects.
-*   **HLS Streaming:** Efficient delivery of cloud-processed stems via HTTP Live Streaming.
+*   **Download, then play:** Stems arrive as compact MP3s and play from local storage, so all tracks stay in sync with no buffering.
+*   **Experimental local engine:** `core_engine/` holds a native ONNX Demucs prototype. It is not bundled in the app.
 
 ### 🎼 Advanced Music Theory Suite
 *   **AI Key Detection:** Instantly identify the root key and scale of any track with high precision.
@@ -32,9 +32,9 @@
 
 | Component | Technology | Responsibility |
 | :--- | :--- | :--- |
-| **`core_engine/`** | C++, FFmpeg, ONNX Runtime | Native inference, high-speed audio decoding, and FFI bindings. |
-| **`stem_ui/`** | Flutter, Dart | Glassmorphic UI, multi-track mixing, and real-time visualization. |
-| **`cloud_backend/`** | Python, FastAPI, Librosa, Demucs | 6-stem separation, HLS conversion, and deep music analysis. |
+| **`stem_ui/`** | Flutter, Dart | Multi-track mixer: mute/solo, transpose, tempo, section looping, chord display. |
+| **`cloud_backend/`** | Python, FastAPI, Gradio, Librosa, Demucs | 6-stem separation plus key, chords, sections and click track in one request. |
+| **`core_engine/`** | C++, FFmpeg, ONNX Runtime | Experimental native separation engine (standalone; not part of the app build). |
 | **`model_builder/`** | PyTorch, ONNX | Training and exporting optimized AI models for mobile devices. |
 
 ---
@@ -43,7 +43,6 @@
 
 ### 📋 Prerequisites
 *   **Flutter SDK** (3.x or higher)
-*   **Android NDK** (for building the native C++ engine)
 *   **Python 3.10+** (for the cloud backend)
 
 ### 🏗️ Building the Android App
@@ -59,6 +58,11 @@ chmod +x build_lite.sh
 cd cloud_backend
 pip install -r requirements.txt
 python app.py
+```
+
+The app looks for a backend on `localhost:7860` (and the Android emulator's host) first, and falls back to the hosted Space. To point it at a specific server:
+```bash
+flutter run --dart-define=BACKEND_URL=http://192.168.1.20:7860
 ```
 
 ---

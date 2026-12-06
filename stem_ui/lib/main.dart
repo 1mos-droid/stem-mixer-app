@@ -1,9 +1,8 @@
 import 'package:flutter/material.dart';
+
 import 'mixer_screen.dart';
 
-void main() {
-  runApp(const StemApp());
-}
+void main() => runApp(const StemApp());
 
 class StemApp extends StatelessWidget {
   const StemApp({super.key});
@@ -11,12 +10,10 @@ class StemApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Stem Mixer',
+      title: 'Stem Studio',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
-        brightness: Brightness.dark,
-        primarySwatch: Colors.blue,
-        scaffoldBackgroundColor: Colors.black,
+        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF00E5FF), brightness: Brightness.dark),
         useMaterial3: true,
       ),
       home: const MixerScreen(),
