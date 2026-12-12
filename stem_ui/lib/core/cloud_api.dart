@@ -165,8 +165,9 @@ class CloudEngine {
       await res.stream
           .timeout(const Duration(seconds: 30))
           .pipe(partial.openWrite());
-      if (await partial.length() == 0)
+      if (await partial.length() == 0) {
         throw CloudException('The server returned an empty $name stem.');
+      }
       await partial.rename(file.path);
       return file.path;
     } catch (_) {
