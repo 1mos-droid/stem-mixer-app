@@ -1,94 +1,68 @@
-# 🎚️ STEM STUDIO PRO
+# Stem Studio Pro
 
-[![License: PolyForm Noncommercial](https://img.shields.io/badge/License-PolyForm%20Noncommercial-blue.svg)](LICENSE)
-[![Flutter](https://img.shields.io/badge/Flutter-%2302569B.svg?style=flat&logo=Flutter&logoColor=white)](https://flutter.dev)
-[![C++](https://img.shields.io/badge/C++-%2300599C.svg?style=flat&logo=c%2B%2B&logoColor=white)](https://isocpp.org/)
-[![AI-Powered](https://img.shields.io/badge/AI--Powered-ONNX-orange.svg)](https://onnxruntime.ai/)
+Split a song into **vocals, drums, bass, piano, guitar and other**, then mute or solo parts while you practise. The Flutter mixer plays downloaded files on your device. A Python server runs Demucs for stem separation and estimates the key, chords, sections and metronome clicks. The chord labels are estimates, not sheet music. The experimental C++/ONNX engine is not used by the app.
 
-**Stem Studio Pro** is a professional-grade audio separation and music analysis workstation. Designed for musicians, producers, and researchers, it bridges the gap between high-performance native inference and cloud-scale AI processing.
+## Run this version
 
----
+The current source uses the managed-upload API in this repository. The older APK and the original Gradio deployment do not implement that API. Use the self-hosted server below, or point the app at an HTTPS deployment of the same API. The app checks the API before uploading and does not search your network for alternate servers.
 
-## 🚀 Key Features
+### Start the server
 
-### 🌈 Hybrid Separation Engine
-*   **Cloud Pro Suite:** High-fidelity **6-stem separation** (Vocals, Drums, Bass, Piano, Guitar, Other) for the most demanding audio projects.
-*   **Download, then play:** Stems arrive as compact MP3s and play from local storage, so all tracks stay in sync with no buffering.
-*   **Experimental local engine:** `core_engine/` holds a native ONNX Demucs prototype. It is not bundled in the app.
+Use Docker, or Python 3.12 and FFmpeg:
 
-### 🎼 Advanced Music Theory Suite
-*   **AI Key Detection:** Instantly identify the root key and scale of any track with high precision.
-*   **Live Chord Extraction:** Real-time chord progression mapping synchronized perfectly with playback.
-*   **Smart Transposition:** High-fidelity pitch shifting that automatically tracks key changes.
+```sh
+docker build -t stem-studio ./cloud_backend
+docker run --rm -p 127.0.0.1:7860:7860 stem-studio
+```
 
-### 📐 Structural Song Mapping
-*   **Segment Analysis:** AI-driven identification of song sections (Intro, Verse, Chorus, Bridge, Outro).
-*   **Instant Navigation:** One-tap looping and navigation between song structural boundaries.
-*   **Metronome Generation:** Synchronized AI click tracks generated based on extracted tempo.
+```sh
+python3.12 -m venv .venv
+. .venv/bin/activate
+python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.8.0 torchaudio==2.8.0
+python -m pip install -r cloud_backend/requirements.txt
+python cloud_backend/app.py
+```
 
----
+Check `curl http://localhost:7860/health`: the response should contain `"api_version":1`. The first separation downloads Demucs weights.
 
-## 🏗️ Architecture
+### Open the Android app
 
-| Component | Technology | Responsibility |
-| :--- | :--- | :--- |
-| **`stem_ui/`** | Flutter, Dart | Multi-track mixer: mute/solo, transpose, tempo, section looping, chord display. |
-| **`cloud_backend/`** | Python, FastAPI, Gradio, Librosa, Demucs | 6-stem separation plus key, chords, sections and click track in one request. |
-| **`core_engine/`** | C++, FFmpeg, ONNX Runtime | Experimental native separation engine (standalone; not part of the app build). |
-| **`model_builder/`** | PyTorch, ONNX | Training and exporting optimized AI models for mobile devices. |
+Install Flutter 3.41.9 and the Android SDK. From `stem_ui/`, run:
 
----
+```sh
+flutter pub get
+flutter run --dart-define=BACKEND_URL=http://10.0.2.2:7860
+```
 
-## 🛠️ Getting Started
+That address is for the **Android emulator**. On a physical phone, use an HTTPS server the phone can reach. For a debug build on a trusted local network, explicitly configure the host's LAN address and bind the server to that network. Release builds should use HTTPS. Do not expose the raw development server publicly without the deployment controls below.
 
-### 📋 Prerequisites
-*   **Flutter SDK** (3.x or higher)
-*   **Python 3.10+** (for the cloud backend)
+For an arm64 test APK: `./build_lite.sh --dart-define=BACKEND_URL=https://your-server.example`.
 
-### 🏗️ Building the Android App
-To build a lean, performance-optimized ARM64 APK:
-```bash
+### Try the main flow
+
+1. Tap **Import song**, review which server will receive your audio, then choose an audio file you have permission to process.
+2. After separation, **Solo** bass to hear the isolated part, then turn solo off and **Mute** bass to play along.
+3. Swipe across the stems for the other instruments. Use **Share stems** to export the downloaded files. Key, chord, section and metronome results may be unavailable even when separation succeeded.
+
+## Audio handling
+
+- The supplied server uses a request-scoped temporary file. It removes that file after success, failure or upload interruption. It does not put original audio in its public results directory.
+- Results use random IDs. The app requests deletion after downloading, and the server sweeps unclaimed outputs after two hours. Treat a result URL as private while it exists. This is not an authenticated service or a guarantee about copies made by external infrastructure.
+- Keep the server private for personal use. Before putting a deployment on the public internet, configure HTTPS, access controls and rate limits. The app does not silently fall back to unfamiliar servers.
+- The cleanup change does not delete historical files on older deployments. Migrate a hosted server before using it with this app.
+
+## Checks
+
+```sh
+python -m pip install httpx
+python -m unittest discover -s cloud_backend -v
 cd stem_ui
-chmod +x build_lite.sh
-./build_lite.sh
+flutter analyze
+flutter test
 ```
 
-### ☁️ Running the Backend
-```bash
-cd cloud_backend
-pip install -r requirements.txt
-python app.py
-```
+The GitHub workflow builds a debug Android APK in addition to the automated tests. Device playback, audio synchronization and the Android share sheet should be checked on a phone before publishing a release.
 
-The app looks for a backend on `localhost:7860` (and the Android emulator's host) first, and falls back to the hosted Space. To point it at a specific server:
-```bash
-flutter run --dart-define=BACKEND_URL=http://192.168.1.20:7860
-```
+## Licence
 
----
-
-## 🔒 Security & Privacy
-
-*   **Local-First:** When using the local engine, your audio stays private and never leaves your device.
-*   **Public API Ready:** Cloud features use a public Gradio-based API; no complex key management required for standard use.
-*   **Optimized Pipelines:** Production builds are sanitized to remove debug symbols and internal paths.
-
----
-
-## ⚖️ License & Commercial Use
-
-This project is licensed under the **PolyForm Noncommercial License 1.0.0**.
-
-**⚠️ IMPORTANT NOTICE:**
-This audio engine is available for **personal and non-commercial research only**. 
-*   For commercial use, integration into proprietary DAWs, or SaaS deployment, you **must** purchase a commercial license. 
-*   Contact **[isemuk8@gmail.com]** for pricing and licensing inquiries.
-
-See the full [LICENSE](LICENSE) file for details.
-
----
-
-## 👨‍💻 Developer
-For technical inquiries, custom integrations, or collaboration opportunities, feel free to reach out via the email listed above.
-
-*Built with ❤️ for the music community.*
+[PolyForm Noncommercial 1.0.0](LICENSE). Upstream models and libraries retain their own licences.

@@ -2,6 +2,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
 
+import 'core/cloud_api.dart';
 import 'core/mixer_controller.dart';
 
 const _accent = Color(0xFF00E5FF);
@@ -46,9 +47,25 @@ class _MixerScreenState extends State<MixerScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _import() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: const Text('Send audio for separation?'),
+        content: Text(
+          'The song you choose will be sent to ${CloudEngine.processingHost}. '
+          'The processing server removes the original after the job finishes or fails. '
+          'Your downloaded stems stay on this device unless you share them.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Choose audio')),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
     final picked = await FilePicker.pickFiles(type: FileType.audio);
     final path = picked?.files.single.path;
-    if (path != null) await _c.processFile(path);
+    if (path != null && mounted) await _c.processFile(path);
   }
 
   Future<void> _export() async {
@@ -169,8 +186,12 @@ class _MixerScreenState extends State<MixerScreen> with WidgetsBindingObserver {
           onChanged: _c.setSpeed,
         ),
         const SizedBox(height: 8),
+        const Padding(
+          padding: EdgeInsets.fromLTRB(16, 2, 16, 4),
+          child: Text('Stems · swipe to see all tracks', style: TextStyle(color: Colors.white70)),
+        ),
         SizedBox(
-          height: 300,
+          height: 310,
           child: ListView(
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -248,20 +269,20 @@ class _MixerScreenState extends State<MixerScreen> with WidgetsBindingObserver {
               ),
             ),
           ),
-          _toggle('M', t.isMuted, Colors.redAccent, () => _c.toggleMute(t)),
-          _toggle('S', t.isSoloed, Colors.amberAccent, () => _c.toggleSolo(t)),
+          _toggle('Mute', t.name, t.isMuted, Colors.redAccent, () => _c.toggleMute(t)),
+          _toggle('Solo', t.name, t.isSoloed, Colors.amberAccent, () => _c.toggleSolo(t)),
           const SizedBox(height: 8),
         ]),
       ),
     );
   }
 
-  Widget _toggle(String label, bool on, Color color, VoidCallback onTap) {
+  Widget _toggle(String label, String stem, bool on, Color color, VoidCallback onTap) {
     return Padding(
       padding: const EdgeInsets.only(top: 4),
       child: SizedBox(
-        width: 44,
-        height: 32,
+        width: 62,
+        height: 44,
         child: OutlinedButton(
           onPressed: onTap,
           style: OutlinedButton.styleFrom(
@@ -270,7 +291,12 @@ class _MixerScreenState extends State<MixerScreen> with WidgetsBindingObserver {
             foregroundColor: on ? color : Colors.white54,
             side: BorderSide(color: on ? color : Colors.white24),
           ),
-          child: Text(label),
+          child: Semantics(
+            label: '$label $stem',
+            selected: on,
+            excludeSemantics: true,
+            child: Text(label),
+          ),
         ),
       ),
     );
