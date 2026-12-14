@@ -4,10 +4,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -41,6 +44,7 @@ func usage() {
 usage:
   stemlive-service serve  [flags]                 run the service (default)
   stemlive-service import [flags] DIR             add a folder of WAV stems as a song
+  stemlive-service queue  [flags] FILE...         copy audio into the inbox and queue it for separation
   stemlive-service forget-phones [--data DIR]     unpair every phone
 
 Run "stemlive-service CMD -h" for the flags of a command.
@@ -60,6 +64,8 @@ func main() {
 		err = runServe(args)
 	case "import":
 		err = runImport(args)
+	case "queue":
+		err = runQueue(args)
 	case "forget-phones":
 		err = runForget(args)
 	case "help":
@@ -242,4 +248,49 @@ func (s *Supervisor) Wait() {
 	if s.done != nil {
 		<-s.done
 	}
+}
+
+// runQueue copies audio files into the inbox and asks the running service
+// (over loopback, which needs no pairing) to queue them.
+func runQueue(args []string) error {
+	fs := flag.NewFlagSet("queue", flag.ExitOnError)
+	data := fs.String("data", defaultDataDir(), "data folder")
+	addr := fs.String("service", "http://127.0.0.1:8765", "the running service")
+	fs.Parse(args)
+	if fs.NArg() == 0 {
+		return errors.New("give one or more audio files")
+	}
+	inbox := filepath.Join(*data, "inbox")
+	if err := os.MkdirAll(inbox, 0o755); err != nil {
+		return err
+	}
+	for _, src := range fs.Args() {
+		name := filepath.Base(src)
+		dst := filepath.Join(inbox, name)
+		if _, err := os.Stat(dst); os.IsNotExist(err) {
+			if err := copyFile(src, dst); err != nil {
+				return err
+			}
+		}
+		body, _ := json.Marshal(Command{Op: "job_add", Name: name})
+		resp, err := http.Post(strings.TrimRight(*addr, "/")+"/api/cmd", "application/json", bytes.NewReader(body))
+		if err != nil {
+			fmt.Printf("%s is in the inbox; the service isn't running, so queue it from the phone later\n", name)
+			continue
+		}
+		msg, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		var reply struct {
+			OK    bool   `json:"ok"`
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(msg, &reply) != nil || !reply.OK {
+			if reply.Error == "" {
+				reply.Error = strings.TrimSpace(string(msg))
+			}
+			return fmt.Errorf("%s: %s", name, reply.Error)
+		}
+		fmt.Printf("queued %s\n", name)
+	}
+	return nil
 }

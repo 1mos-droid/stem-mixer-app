@@ -332,7 +332,83 @@ function render() {
 }
 
 /* EXTRAS */
-function renderExtras(e, song) {}
+function renderExtras(e, song) {
+  renderPractice(e, song);
+  renderRecorder(e, song);
+  if (typeof renderJobs === "function") renderJobs(e, song);
+}
+
+function renderPractice(e, song) {
+  const P = S.practice, panel = $("practicePanel"), box = $("practice");
+  if (!P || !song) { panel.classList.add("hidden"); return; }
+  panel.classList.remove("hidden");
+  const j = P.current, pct = Math.round(P.speed * 100);
+  let html;
+  if (!P.available) html = `<div class="small">Practice versions need stemlive-stretch, which isn't installed on the laptop.</div>`;
+  else if (j && j.state === "ready") html = `<div class="small">The ${pct}% version is ready. Switch with the buttons under the song name; your place and loop carry over.</div>`;
+  else if (j && j.state === "running") html = `<div class="small">Preparing the ${pct}% version in the background… ${Math.round(100 * j.progress)}%</div><div class="meter" style="margin-top:8px"><i style="width:${100 * j.progress}%"></i></div>`;
+  else if (j && j.state === "queued") html = `<div class="small">The ${pct}% version is waiting to be prepared.</div>`;
+  else html = `${j && j.state === "failed" ? `<div class="small badText">Last try failed: ${esc(j.error)}</div>` : ""}<button id="prepBtn" style="margin-top:6px">Prepare ${pct}% version</button>`;
+  keyed(box, html, () => {
+    box.innerHTML = html;
+    const b = $("prepBtn"); if (b) b.onclick = () => cmd({ op: "practice_prepare" });
+  });
+}
+
+function renderRecorder(e, song) {
+  const R = S.recorder, panel = $("recPanel"), box = $("rec");
+  if (!R || !e || !song) { panel.classList.add("hidden"); return; }
+  panel.classList.remove("hidden");
+  const rec = e.recording || {};
+  const lat = R.latency || {};
+  let latLine = lat.source === "measured" ? `Latency compensated: ${(+lat.ms).toFixed(2)} ms measured.`
+    : `<span class="warnText">${esc(lat.warning || "")}</span>`;
+  const takes = (R.takes || []).map(t => `<div><span class="grow">${esc(t.name)}<br><span class="small">${fmt(t.seconds)} · ${t.passes} pass${t.passes === 1 ? "" : "es"}${t.complete ? "" : " · unfinished"}${t.gap_frames ? " · gaps" : ""}${t.latency_source === "measured" ? "" : " · not fully compensated"}</span></span></div>`).join("");
+  const html = R.available === false && R.unavailable_reason ? `<div class="small warnText">${esc(R.unavailable_reason)}</div>` :
+    `<div class="row"><button id="recBtn" class="recbtn grow ${rec.active ? "on" : ""}">${rec.active ? "■ Stop recording" : "● Record input " + R.input_channel + (R.input_count > 1 ? "–" + (R.input_channel + R.input_count - 1) : "")}</button></div>
+     <div id="recTime" class="small" style="margin-top:6px"></div>
+     <div class="small" style="margin-top:6px">${latLine}</div>
+     <div class="small" style="margin-top:6px">${esc(R.monitor_note)}</div>
+     <div class="row" style="margin-top:6px"><span class="small grow">Hear input through the laptop</span><button id="monBtn" class="${R.monitor > 0 ? "on" : ""}">${R.monitor > 0 ? "On" : "Off"}</button></div>
+     <div class="list" style="margin-top:6px">${takes}</div>`;
+  keyed(box, html, () => {
+    box.innerHTML = html;
+    const b = $("recBtn"); if (b) b.onclick = () => cmd({ op: rec.active ? "rec_stop" : "rec_start" });
+    const m = $("monBtn"); if (m) m.onclick = () => cmd({ op: "rec_monitor", value: R.monitor > 0 ? 0 : 1 });
+  });
+  const t = $("recTime"); if (t) t.textContent = rec.active ? `Recording ${fmt(rec.seconds, true)}` : "";
+}
+
+function renderJobs(e, song) {
+  const J = S.jobs, panel = $("jobsPanel"), box = $("jobs");
+  if (!J) { panel.classList.add("hidden"); return; }
+  panel.classList.remove("hidden");
+  const label = { queued: "waiting", running: "separating", retrying: "will try again", done: "ready", failed: "failed", cancelled: "cancelled" };
+  const jobs = (J.list || []).slice().reverse().map(j => {
+    let btn = "";
+    if (j.state === "done" && j.song) btn = `<button data-open="${esc(j.song)}">Open</button>`;
+    else if (j.state === "failed" || j.state === "cancelled") btn = `<button data-retry="${esc(j.id)}">Retry</button>`;
+    else btn = `<button data-cancel="${esc(j.id)}">Cancel</button>`;
+    const bar = j.state === "running" ? `<div class="meter" style="margin-top:4px"><i style="width:${100 * (j.progress || 0)}%"></i></div>` : "";
+    const err = j.error && j.state !== "done" ? `<br><span class="small ${j.state === "failed" ? "badText" : "warnText"}">${esc(j.error)}</span>` : "";
+    return `<div><span class="grow">${esc(j.name)}<br><span class="small">${label[j.state] || j.state}${j.state === "running" ? " " + Math.round(100 * (j.progress || 0)) + "%" : ""} · try ${j.attempts} of ${J.max_attempts}</span>${err}${bar}</span>${btn}</div>`;
+  }).join("");
+  const inbox = (J.inbox || []).filter(f => !f.queued).map(f => `<div><span class="grow small">${esc(f.name)}</span><button data-add="${esc(f.name)}">Queue</button></div>`).join("");
+  const html = !J.available
+    ? `<div class="small warnText">No separator is set up on the laptop, so new songs can't be separated here.</div>`
+    : `<div class="small">Separating runs in the background at low priority and never touches the song that is playing. Put audio files in ${esc(J.inbox_dir)} to see them here.</div>
+       <div class="list" style="margin-top:6px">${jobs}</div>
+       ${inbox ? `<div class="small" style="margin-top:8px">In the inbox</div><div class="list">${inbox}</div>` : ""}
+       ${(J.list || []).some(j => ["done", "failed", "cancelled"].includes(j.state)) ? `<div class="row" style="margin-top:6px"><button id="jobsClear">Clear finished</button></div>` : ""}`;
+  keyed(box, html, () => {
+    box.innerHTML = html;
+    box.querySelectorAll("[data-add]").forEach(b => b.onclick = () => cmd({ op: "job_add", name: b.dataset.add }));
+    box.querySelectorAll("[data-retry]").forEach(b => b.onclick = () => cmd({ op: "job_retry", name: b.dataset.retry }));
+    box.querySelectorAll("[data-cancel]").forEach(b => b.onclick = () => cmd({ op: "job_cancel", name: b.dataset.cancel }));
+    box.querySelectorAll("[data-open]").forEach(b => b.onclick = () => cmd({ op: "song", song: b.dataset.open }));
+    const c = $("jobsClear"); if (c) c.onclick = () => cmd({ op: "job_clear" });
+  });
+}
 
 fetch("/api/state").then(r => r.status === 401 ? showPair() : start()).catch(() => start());
 </script>

@@ -10,6 +10,7 @@ endif()
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(PORTAUDIO REQUIRED IMPORTED_TARGET portaudio-2.0)
 pkg_check_modules(SAMPLERATE REQUIRED IMPORTED_TARGET samplerate)
+pkg_check_modules(RUBBERBAND IMPORTED_TARGET rubberband)
 find_package(Threads REQUIRED)
 
 add_compile_options(-Wall -Wextra -Wno-unused-parameter)
@@ -31,6 +32,14 @@ target_link_libraries(stemlive-engine PRIVATE stemlive_core)
 # Test helpers: synthetic stems, loop/seam/take/dropout checks.
 add_executable(stemlive-tools tools/stemlive_tools.cpp)
 target_link_libraries(stemlive-tools PRIVATE stemlive_core)
+
+# Slowed practice versions (needs Rubber Band 3: pacman -S rubberband).
+if(RUBBERBAND_FOUND)
+  add_executable(stemlive-stretch tools/stemlive_stretch.cpp)
+  target_link_libraries(stemlive-stretch PRIVATE stemlive_core PkgConfig::RUBBERBAND)
+else()
+  message(WARNING "Rubber Band not found: stemlive-stretch (75% practice versions) will not be built")
+endif()
 
 enable_testing()
 add_executable(engine_tests tests/engine_tests.cpp)
