@@ -74,7 +74,9 @@ build/stemlive-engine --device "Scarlett" --measure-latency --input-channel 1
 It plays a dozen short pulses, finds them in the input, and saves the median
 round trip to `~/.config/stemlive/latency.json` together with the device, host
 API, rate and buffer size it was measured with. Re-measure whenever any of those
-change. The engine never guesses latency from the buffer size.
+change. The engine never guesses latency from the buffer size. With `--null
+--sim-loopback N` it measures the simulated cable instead (N frames), which the
+acceptance scripts use for a dry run.
 
 ## Control protocol
 

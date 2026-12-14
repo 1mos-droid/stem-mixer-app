@@ -86,6 +86,44 @@ Takes go to `~/.local/share/stemlive/takes/<song>/<date>-<version>.wav` with a
 passes into a `-passes` folder, each one lined up with the song from time 0.
 A take made on the 75% version lines up with the 75% stems.
 
+## Separation queue
+
+Queue the next song while you rehearse this one. The service hands one file
+at a time to the existing Python separator (Demucs `htdemucs_6s`, the same
+model as `cloud_backend/app.py`) through `cloud_backend/separate_cli.py`,
+which writes WAV stems and a click. Set up its Python environment once:
+
+```sh
+sudo pacman -S --needed python
+cd ../../cloud_backend
+python -m venv .venv
+.venv/bin/pip install demucs librosa soundfile numpy
+```
+
+The service finds `cloud_backend/separate_cli.py` and its `.venv` by itself
+when it runs from this repo; otherwise pass
+`--separator "/path/to/python /path/to/separate_cli.py"` (`--separator off`
+turns the queue off). To queue a song, put the audio file in
+`~/.local/share/stemlive/inbox` and tap **Queue** on the phone, or run:
+
+```sh
+./stemlive-service queue ~/Music/next-song.mp3
+```
+
+How it keeps the session safe:
+
+- The worker is a separate process at low CPU priority. The engine never waits
+  for it.
+- Every attempt writes into its own new folder under `jobs/work/`. A song is
+  published only when all six stems are there, readable and the same length,
+  and it is published with one rename into a new song folder. Nothing in the
+  song that is loaded or playing is ever touched.
+- If the worker is killed or crashes, or the service restarts mid-job, the job
+  is retried after a short pause (5 s, then 10 s, ...), up to `--max-attempts`
+  (default 3). The phone shows each try, and you can retry or cancel.
+- Each song records the job that made it, so a job never publishes twice.
+- Each job's output is logged to `jobs/logs/<job>.log`.
+
 ## When things disconnect
 
 - **The phone drops off Wi-Fi or locks.** Nothing happens to playback: the
@@ -97,6 +135,8 @@ A take made on the 75% version lines up with the 75% stems.
   last song with its mixer settings and loop, paused at about where it was.
 - **The service restarts while the engine keeps playing.** It picks up the
   song the engine has and carries on; playback isn't interrupted.
+- **A separation worker is killed.** The job is tried again; playback and
+  recording carry on.
 
 ## Files
 
@@ -111,6 +151,9 @@ Everything lives in `~/.local/share/stemlive` (change it with `--data`):
 - `paired-devices.json`: hashes of the phones' tokens (`stemlive-service
   forget-phones` removes them all).
 - `state.json`: which song was last loaded.
+- `inbox/`: audio files waiting to be separated.
+- `jobs/jobs.json`: the separation queue (written atomically); `jobs/logs/`
+  and `jobs/work/` (attempts in progress, cleared on start).
 
 ## Security
 

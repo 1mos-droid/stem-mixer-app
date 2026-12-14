@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"flag"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 )
 
 var (
@@ -17,6 +19,8 @@ var (
 	flagInputCount   int
 	flagLatencyFile  string
 	flagTakes        string
+	flagSeparator    string
+	flagMaxAttempts  int
 )
 
 func defaultLatencyFile() string {
@@ -36,6 +40,8 @@ func registerServeExtras(fs *flag.FlagSet) {
 	fs.IntVar(&flagInputCount, "input-count", 1, "how many inputs to record from --input on (1 mono, 2 stereo)")
 	fs.StringVar(&flagLatencyFile, "latency-file", defaultLatencyFile(), "round-trip latency measured by stemlive-engine --measure-latency")
 	fs.StringVar(&flagTakes, "takes", "", "where takes are saved (default DATA/takes)")
+	fs.StringVar(&flagSeparator, "separator", "", "separator command, run as CMD --out DIR FILE (default: python cloud_backend/separate_cli.py if found; \"off\" turns the queue off)")
+	fs.IntVar(&flagMaxAttempts, "max-attempts", 3, "tries per separation job before it is marked failed")
 }
 
 // findHelper looks for a helper program next to the engine, then on PATH.
@@ -68,5 +74,25 @@ func startServeExtras(ctx context.Context, f serveFlags, svc *Service, lib *Libr
 		takes = filepath.Join(f.data, "takes")
 	}
 	svc.AddExtension(NewRecorder(svc, takes, flagInputChannel, flagInputCount, flagLatencyFile, tools))
+
+	var sep []string
+	switch flagSeparator {
+	case "":
+		sep = defaultSeparator()
+	case "off":
+	default:
+		sep = strings.Fields(flagSeparator)
+	}
+	jobs, err := NewJobs(svc, lib, f.data, sep, flagMaxAttempts)
+	if err != nil {
+		return err
+	}
+	if len(sep) > 0 {
+		log.Printf("separation queue: %s (inbox %s)", strings.Join(sep, " "), jobs.inbox)
+	} else {
+		log.Printf("separation queue is off: no separator found (see --separator)")
+	}
+	svc.AddExtension(jobs)
+	go jobs.Run(stop)
 	return nil
 }

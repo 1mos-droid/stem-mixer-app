@@ -62,7 +62,8 @@ Driver* makeNullDriver(const DeviceOptions& opts, Engine& engine, DeviceStats& s
 // Plays short pulses out of output channel 1 and listens on input channel
 // `inputChannel` (0-based), which must be cabled to that output. Writes the
 // measured round trip to `outPath` as JSON. Returns a process exit code.
-int measureLatency(const DeviceOptions& opts, int inputChannel, const std::string& outPath);
+// With `simulate` it runs against the null driver's simulated loopback.
+int measureLatency(const DeviceOptions& opts, int inputChannel, const std::string& outPath, bool simulate = false);
 
 // Shared by the real-time drivers: counts callbacks and how long they took.
 class CallbackTimer {

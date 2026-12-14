@@ -53,6 +53,7 @@ type Song struct {
 	Master       float64             `json:"master"`
 	LastPosition float64             `json:"last_position"`
 	LastVersion  string              `json:"last_version"`
+	Job          string              `json:"job,omitempty"` // separation job that made it, if any
 }
 
 type Library struct {
@@ -181,6 +182,7 @@ type ImportOptions struct {
 	BeatsPerBar int
 	Offset      float64 // seconds before the first beat
 	Move        bool    // move files instead of copying (used for finished jobs)
+	Job         string  // separation job id, recorded so a job never publishes twice
 }
 
 // Import copies WAV stems from srcDir into a new song. Only *.wav files
@@ -278,7 +280,7 @@ func (l *Library) Import(srcDir string, opt ImportOptions) (Song, error) {
 		}
 	}
 	s := Song{ID: id, Name: name, Created: time.Now().UTC(), Tracks: tracks, Mix: map[string]TrackMix{},
-		Master: 0.708, LastVersion: "normal"}
+		Master: 0.708, LastVersion: "normal", Job: opt.Job}
 	for _, t := range tracks {
 		s.Mix[t] = TrackMix{Gain: 1}
 	}
