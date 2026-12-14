@@ -54,6 +54,14 @@ type EngineStatus struct {
 	Tracks []struct {
 		Name string `json:"name"`
 	} `json:"tracks"`
+	Monitor float64 `json:"monitor"`
+	Device  struct {
+		Name            string `json:"name"`
+		HostAPI         string `json:"host_api"`
+		Rate            int    `json:"rate"`
+		FramesPerBuffer int    `json:"frames_per_buffer"`
+		InputChannels   int    `json:"input_channels"`
+	} `json:"device"`
 }
 
 var errNotConnected = errors.New("audio engine is not connected")

@@ -291,6 +291,55 @@ int checkTake(const std::string& takePath, const std::map<std::string, std::stri
     return ok ? 0 : 1;
 }
 
+// Writes each playing stretch of a take as its own WAV that starts at song
+// time 0 (silence until the take begins), so it can be dropped into a DAW
+// next to the stems and lines up. A take recorded straight through gives one
+// file; each loop pass or seek starts a new one. Takes recorded on a slowed
+// practice version line up with that version's stems.
+int exportTake(const std::string& takePath, const std::map<std::string, std::string>& o) {
+    WavData take;
+    if (!load(takePath, take)) return 1;
+    auto si = o.find("sidecar");
+    auto oi = o.find("out-dir");
+    if (si == o.end() || oi == o.end()) {
+        std::fprintf(stderr, "need --sidecar and --out-dir\n");
+        return 2;
+    }
+    std::vector<Segment> segs;
+    int64_t latency = 0;
+    if (!readSidecar(si->second, segs, latency)) {
+        std::fprintf(stderr, "cannot read segments from %s\n", si->second.c_str());
+        return 1;
+    }
+    const int64_t minFrames = int64_t(optD(o, "min-seconds", 0.5) * take.rate);
+    int n = 0;
+    std::printf("{\"files\":[");
+    for (size_t i = 0; i < segs.size(); ++i) {
+        const auto& sg = segs[i];
+        const int64_t end = i + 1 < segs.size() ? segs[i + 1].take : take.frames;
+        const int64_t len = std::min(end, take.frames) - sg.take;
+        if (!sg.playing || len < minFrames) continue;
+        char name[64];
+        std::snprintf(name, sizeof name, "/pass-%02d.wav", ++n);
+        const std::string path = oi->second + name;
+        WavWriter w;
+        std::string err;
+        if (!w.open(path, take.rate, take.channels, err)) {
+            std::fprintf(stderr, "%s\n", err.c_str());
+            return 1;
+        }
+        std::vector<float> zeros(size_t(4096) * take.channels, 0.0f);
+        for (int64_t left = sg.set; left > 0; left -= 4096) w.write(zeros.data(), size_t(std::min<int64_t>(4096, left)));
+        w.write(take.samples.data() + size_t(sg.take) * take.channels, size_t(len));
+        w.flushHeader();
+        w.close();
+        std::printf("%s{\"path\":\"%s\",\"starts_at_s\":%.4f,\"seconds\":%.3f,\"time_scale\":%.6f}", n > 1 ? "," : "",
+                    path.c_str(), double(sg.set) / take.rate, double(len) / take.rate, sg.scale);
+    }
+    std::printf("]}\n");
+    return n > 0 ? 0 : 1;
+}
+
 int dropouts(const std::string& path, const std::map<std::string, std::string>& o) {
     WavData w;
     if (!load(path, w)) return 1;
@@ -335,7 +384,8 @@ int main(int argc, char** argv) {
                      "usage: stemlive-tools gen-session DIR [--seconds S] [--rate R]\n"
                      "       stemlive-tools check-loop RENDER.wav --start A --end B [--passes N] [--xfade-ms X]\n"
                      "       stemlive-tools check-take TAKE.wav --sidecar TAKE.json --click CLICK.wav\n"
-                     "       stemlive-tools dropouts REC.wav [--min-ms 2]\n");
+                     "       stemlive-tools dropouts REC.wav [--min-ms 2]\n"
+                     "       stemlive-tools export-take TAKE.wav --sidecar TAKE.json --out-dir DIR\n");
         return 2;
     }
     const std::string cmd = argv[1];
@@ -349,6 +399,7 @@ int main(int argc, char** argv) {
     if (cmd == "check-loop") return checkLoop(pos[0], o);
     if (cmd == "check-take") return checkTake(pos[0], o);
     if (cmd == "dropouts") return dropouts(pos[0], o);
+    if (cmd == "export-take") return exportTake(pos[0], o);
     std::fprintf(stderr, "unknown command %s\n", cmd.c_str());
     return 2;
 }
