@@ -379,6 +379,37 @@ function renderRecorder(e, song) {
   const t = $("recTime"); if (t) t.textContent = rec.active ? `Recording ${fmt(rec.seconds, true)}` : "";
 }
 
+function renderJobs(e, song) {
+  const J = S.jobs, panel = $("jobsPanel"), box = $("jobs");
+  if (!J) { panel.classList.add("hidden"); return; }
+  panel.classList.remove("hidden");
+  const label = { queued: "waiting", running: "separating", retrying: "will try again", done: "ready", failed: "failed", cancelled: "cancelled" };
+  const jobs = (J.list || []).slice().reverse().map(j => {
+    let btn = "";
+    if (j.state === "done" && j.song) btn = `<button data-open="${esc(j.song)}">Open</button>`;
+    else if (j.state === "failed" || j.state === "cancelled") btn = `<button data-retry="${esc(j.id)}">Retry</button>`;
+    else btn = `<button data-cancel="${esc(j.id)}">Cancel</button>`;
+    const bar = j.state === "running" ? `<div class="meter" style="margin-top:4px"><i style="width:${100 * (j.progress || 0)}%"></i></div>` : "";
+    const err = j.error && j.state !== "done" ? `<br><span class="small ${j.state === "failed" ? "badText" : "warnText"}">${esc(j.error)}</span>` : "";
+    return `<div><span class="grow">${esc(j.name)}<br><span class="small">${label[j.state] || j.state}${j.state === "running" ? " " + Math.round(100 * (j.progress || 0)) + "%" : ""} · try ${j.attempts} of ${J.max_attempts}</span>${err}${bar}</span>${btn}</div>`;
+  }).join("");
+  const inbox = (J.inbox || []).filter(f => !f.queued).map(f => `<div><span class="grow small">${esc(f.name)}</span><button data-add="${esc(f.name)}">Queue</button></div>`).join("");
+  const html = !J.available
+    ? `<div class="small warnText">No separator is set up on the laptop, so new songs can't be separated here.</div>`
+    : `<div class="small">Separating runs in the background at low priority and never touches the song that is playing. Put audio files in ${esc(J.inbox_dir)} to see them here.</div>
+       <div class="list" style="margin-top:6px">${jobs}</div>
+       ${inbox ? `<div class="small" style="margin-top:8px">In the inbox</div><div class="list">${inbox}</div>` : ""}
+       ${(J.list || []).some(j => ["done", "failed", "cancelled"].includes(j.state)) ? `<div class="row" style="margin-top:6px"><button id="jobsClear">Clear finished</button></div>` : ""}`;
+  keyed(box, html, () => {
+    box.innerHTML = html;
+    box.querySelectorAll("[data-add]").forEach(b => b.onclick = () => cmd({ op: "job_add", name: b.dataset.add }));
+    box.querySelectorAll("[data-retry]").forEach(b => b.onclick = () => cmd({ op: "job_retry", name: b.dataset.retry }));
+    box.querySelectorAll("[data-cancel]").forEach(b => b.onclick = () => cmd({ op: "job_cancel", name: b.dataset.cancel }));
+    box.querySelectorAll("[data-open]").forEach(b => b.onclick = () => cmd({ op: "song", song: b.dataset.open }));
+    const c = $("jobsClear"); if (c) c.onclick = () => cmd({ op: "job_clear" });
+  });
+}
+
 fetch("/api/state").then(r => r.status === 401 ? showPair() : start()).catch(() => start());
 </script>
 </body>

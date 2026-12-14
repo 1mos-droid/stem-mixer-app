@@ -249,7 +249,7 @@ int main(int argc, char** argv) {
     }
 
     if (list) return listDevices();
-    if (measure) return measureLatency(o, measureInput - 1, latencyOut.empty() ? defaultLatencyPath() : latencyOut);
+    if (measure) return measureLatency(o, measureInput - 1, latencyOut.empty() ? defaultLatencyPath() : latencyOut, null);
     if (!offlineScript.empty()) return runOffline(o, offlineScript, renderPath, inputWav);
 
     signal(SIGINT, onSignal);

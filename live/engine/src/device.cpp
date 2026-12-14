@@ -334,20 +334,10 @@ std::string isoNow() {
 
 }  // namespace
 
-int measureLatency(const DeviceOptions& opts, int inputChannel, const std::string& outPath) {
-    PaSession pa;
-    if (!pa.ok) {
-        std::fprintf(stderr, "PortAudio failed to initialise\n");
-        return 1;
-    }
+int measureLatency(const DeviceOptions& opts, int inputChannel, const std::string& outPath, bool simulate) {
     DeviceOptions o = opts;
     o.inputChannels = std::max(o.inputChannels, inputChannel + 1);
     std::string err;
-    const PaDeviceIndex dev = findDevice(o, err);
-    if (dev == paNoDevice) {
-        std::fprintf(stderr, "%s\n", err.c_str());
-        return 1;
-    }
 
     // 12 pulses, 0.5 s apart, after 1 s of silence. Each pulse is a 1 ms,
     // Hann-windowed 3 kHz burst: short enough to locate, band-limited so the
@@ -375,20 +365,65 @@ int measureLatency(const DeviceOptions& opts, int inputChannel, const std::strin
     run.outChannels = o.outputChannels;
     run.inputChannel = inputChannel;
 
-    PaStream* stream = nullptr;
-    if (!openStream(o, dev, &LatencyRun::cb, &run, &stream, err)) {
-        std::fprintf(stderr, "%s\n", err.c_str());
-        return 1;
-    }
     DeviceStats st;
-    fillStats(st, o, dev, stream);
-    std::printf("Measuring round trip on \"%s\" (%s), %d Hz, %d frames per buffer.\n", st.deviceName.c_str(),
-                st.hostApi.c_str(), st.rate, o.framesPerBuffer);
-    std::printf("Output 1 must be cabled to input %d. Turn direct monitoring off.\n", inputChannel + 1);
-    Pa_StartStream(stream);
-    while (Pa_IsStreamActive(stream) == 1) Pa_Sleep(50);
-    Pa_StopStream(stream);
-    Pa_CloseStream(stream);
+    if (simulate) {
+        // The null driver with --sim-loopback: input is output delayed by
+        // that many frames. Lets the measuring and the scripts that use it
+        // be tested without hardware.
+        st.deviceName = "none (null driver)";
+        st.hostApi = "";
+        st.rate = rate;
+        st.framesPerBuffer = o.framesPerBuffer;
+        const int fpb = o.framesPerBuffer > 0 ? o.framesPerBuffer : 256;
+        const int64_t delay = std::max(0, o.simLoopbackFrames);
+        std::printf("Simulated round trip of %lld frames (null driver), %d Hz, %d frames per buffer.\n",
+                    (long long)delay, rate, fpb);
+        std::vector<float> played, in(size_t(fpb) * size_t(o.inputChannels)), out(size_t(fpb) * size_t(o.outputChannels));
+        int ret = paContinue;
+        while (ret == paContinue) {
+            const int64_t base = int64_t(played.size());
+            for (int t = 0; t < fpb; ++t) {
+                const int64_t src = base + t - delay;
+                const float v = src >= 0 && src < base ? played[size_t(src)] : 0.0f;
+                for (int c = 0; c < o.inputChannels; ++c) in[size_t(t * o.inputChannels + c)] = c == inputChannel ? v : 0.0f;
+            }
+            // Samples of this block that the delay already makes due.
+            ret = LatencyRun::cb(in.data(), out.data(), unsigned(fpb), nullptr, 0, &run);
+            for (int t = 0; t < fpb; ++t) played.push_back(out[size_t(t * o.outputChannels)]);
+            if (delay < fpb) {
+                // Short delays reach into the current block: fill them in.
+                int64_t p = base;
+                for (int t = 0; t < fpb; ++t, ++p) {
+                    const int64_t src = p - delay;
+                    if (src >= base && p < int64_t(run.capture.size())) run.capture[size_t(p)] = played[size_t(src)];
+                }
+            }
+        }
+    } else {
+        PaSession pa;
+        if (!pa.ok) {
+            std::fprintf(stderr, "PortAudio failed to initialise\n");
+            return 1;
+        }
+        const PaDeviceIndex dev = findDevice(o, err);
+        if (dev == paNoDevice) {
+            std::fprintf(stderr, "%s\n", err.c_str());
+            return 1;
+        }
+        PaStream* stream = nullptr;
+        if (!openStream(o, dev, &LatencyRun::cb, &run, &stream, err)) {
+            std::fprintf(stderr, "%s\n", err.c_str());
+            return 1;
+        }
+        fillStats(st, o, dev, stream);
+        std::printf("Measuring round trip on \"%s\" (%s), %d Hz, %d frames per buffer.\n", st.deviceName.c_str(),
+                    st.hostApi.c_str(), st.rate, o.framesPerBuffer);
+        std::printf("Output 1 must be cabled to input %d. Turn direct monitoring off.\n", inputChannel + 1);
+        Pa_StartStream(stream);
+        while (Pa_IsStreamActive(stream) == 1) Pa_Sleep(50);
+        Pa_StopStream(stream);
+        Pa_CloseStream(stream);
+    }
 
     // Matched filter around each pulse; the peak of |correlation| is where the
     // pulse came back. abs() because some interfaces invert polarity.
