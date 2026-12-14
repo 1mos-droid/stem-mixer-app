@@ -33,9 +33,13 @@ cmake --build live/engine/build -j
 ctest --test-dir live/engine/build --output-on-failure
 ```
 
-That gives you `live/engine/build/stemlive-engine` and
-`live/engine/build/stemlive-tools`. (Rubber Band is used by the slowed practice
-version, which comes in a later change. Installing it now saves a step.)
+That gives you `live/engine/build/stemlive-engine`, `stemlive-tools` and
+`stemlive-stretch` (the last one only if Rubber Band is installed).
+
+Memory: the engine keeps the loaded song in RAM as 32-bit float stereo, about
+90 MB per track for a 4-minute song at 48 kHz, so about 650 MB for six stems
+and a click. While switching to the practice version, both are in memory for a
+moment.
 
 For the lowest risk of dropouts, add yourself to the `realtime` group
 (`sudo pacman -S realtime-privileges && sudo gpasswd -a $USER realtime`, then log
@@ -108,6 +112,24 @@ version switches. Both files are rewritten every second, so a take is still a
 valid WAV if the engine is killed. If the writer ever falls behind, the gap is
 filled with silence so the timing stays right, and the gap is counted.
 
+## Practice versions
+
+`stemlive-stretch` makes a slowed version with the pitch unchanged, using
+Rubber Band. All channels of all stems go through one stretcher, so every stem
+and the click get exactly the same timing changes and stay aligned. The result
+is padded or trimmed to exactly `frames / speed` frames.
+
+```sh
+build/stemlive-stretch --speed 0.75 --rate 48000 --out OUTDIR \
+    vocals=vocals.wav drums=drums.wav ... click=click.wav
+```
+
+The service runs this in the background at low CPU priority and only moves the
+result into place once every stem is finished. Loading another version of the
+same song (`load` with the same song name and track names) keeps the playhead
+and loop points, because both are kept in song time. On the cloud test box it
+took about 15 seconds for 20 seconds of seven stereo tracks.
+
 ## Test tools
 
 `stemlive-tools` makes test material and checks results:
@@ -119,6 +141,9 @@ filled with silence so the timing stays right, and the gap is counted.
   recorded click lines up with the click the engine played (within 1 ms on
   average)
 - `dropouts REC.wav` counts runs of digital silence in a recording
+- `export-take TAKE.wav --sidecar TAKE.json --out-dir DIR` writes each pass of
+  a take (each stretch between loop jumps or seeks) as its own WAV that starts
+  at song time 0, so it lines up with the stems in any audio editor
 
 ## What was checked where
 
@@ -127,7 +152,11 @@ gain ramps, mute and solo, limiter, loops, seek crossfades, version switch,
 recording alignment with a simulated 300-frame loopback), an offline loop render
 (aligned on every pass, smooth seam, and a hard-cut render is correctly flagged),
 an offline 14-second take through a simulated loopback (0.0 ms error on 29
-clicks, no dropouts), and the socket with the null driver.
+clicks, no dropouts), the socket with the null driver, and a 75% version of a
+test song (click onsets within 1.4 ms of the expected times, pitch unchanged,
+stems aligned with each other). Through the service, a take recorded over a
+loop with a simulated 300-frame loopback: 0.0 ms error on every click, and the
+exported passes line up with the click track.
 
 Not checked there, because it needs your laptop and interface: real PortAudio
 playback, the loopback latency measurement and the 30-minute run.
