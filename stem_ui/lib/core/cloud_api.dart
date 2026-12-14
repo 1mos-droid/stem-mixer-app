@@ -2,16 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 
-/// Everything the backend returns for one song.
 class SeparationResult {
   final String taskId;
-
-  /// Stem name (lower case, e.g. `vocals`, `metronome`) -> absolute URL.
-  final Map<String, String> stems;
+  final Map<String, Uri> stems;
   final Map<String, dynamic>? key;
   final List<dynamic> chords;
   final List<dynamic> structure;
@@ -32,174 +28,166 @@ class CloudException implements Exception {
   String toString() => message;
 }
 
-/// Thin client for the Gradio backend in `cloud_backend/app.py`.
 class CloudEngine {
-  /// Set with `--dart-define=BACKEND_URL=http://host:7860` to skip discovery.
-  static const String configuredUrl = String.fromEnvironment('BACKEND_URL');
-  static const String fallbackUrl = 'https://1mos-droid-stem-engine-api.hf.space';
-  static const List<String> localUrls = [
-    'http://10.0.2.2:7860', // Android emulator -> host machine
-    'http://127.0.0.1:7860', // desktop / iOS simulator
-    'http://192.168.100.9:7860', // LAN dev box
+  static const configuredUrl = String.fromEnvironment('BACKEND_URL');
+  static const defaultUrl = 'https://1mos-droid-stem-engine-api.hf.space';
+  static const _uploadLimit = 80 * 1024 * 1024;
+  static const _stemNames = [
+    'vocals',
+    'drums',
+    'bass',
+    'piano',
+    'guitar',
+    'other',
+    'metronome',
   ];
+  static final _idPattern = RegExp(r'^[a-f0-9]{32}$');
 
-  final http.Client _client = http.Client();
-  String? _baseUrl;
+  final http.Client _client;
+  final Uri _base;
 
-  String get baseUrl => _baseUrl ?? fallbackUrl;
+  CloudEngine({http.Client? client, Uri? base})
+    : _client = client ?? http.Client(),
+      _base =
+          base ?? Uri.parse(configuredUrl.isEmpty ? defaultUrl : configuredUrl);
 
-  /// Picks a backend once per app run. Local servers are probed in parallel,
-  /// so discovery costs at most ~1.5 s instead of several sequential timeouts.
-  Future<String> _resolveBaseUrl() async {
-    if (_baseUrl != null) return _baseUrl!;
-    if (configuredUrl.isNotEmpty) return _baseUrl = configuredUrl;
+  static String get processingHost =>
+      Uri.parse(configuredUrl.isEmpty ? defaultUrl : configuredUrl).authority;
 
-    final probes = localUrls.map((url) async {
+  Uri _url(String path) => _base.resolve(path);
+
+  Future<void> checkReady() async {
+    // Refuse to upload to an older server that lacks the managed-upload API.
+    final request = http.Request('GET', _url('/health'))
+      ..followRedirects = false;
+    final response = await _client
+        .send(request)
+        .then(http.Response.fromStream)
+        .timeout(const Duration(seconds: 15));
+    if (response.statusCode == 200) {
       try {
-        final r = await _client.get(Uri.parse(url)).timeout(const Duration(milliseconds: 1500));
-        return r.statusCode == 200 ? url : null;
-      } catch (_) {
-        return null;
-      }
-    });
-    final found = (await Future.wait(probes)).whereType<String>();
-    _baseUrl = found.isNotEmpty ? found.first : fallbackUrl;
-    debugPrint('CloudEngine: using $_baseUrl');
-    return _baseUrl!;
-  }
-
-  /// Turns whatever the server returned into a URL on the server we talk to.
-  /// Older backends returned absolute URLs with a hard-coded LAN IP; those are
-  /// re-based onto the current server so they work anywhere.
-  String _absolute(String url) {
-    final i = url.indexOf('/stream/');
-    if (i >= 0) return '$baseUrl${url.substring(i)}';
-    if (url.startsWith('http')) return url;
-    return '$baseUrl${url.startsWith('/') ? '' : '/'}$url';
-  }
-
-  Future<String> upload(String filePath) async {
-    final base = await _resolveBaseUrl();
-    final req = http.MultipartRequest('POST', Uri.parse('$base/gradio_api/upload'))
-      ..files.add(await http.MultipartFile.fromPath('files', filePath));
-    final res = await http.Response.fromStream(await _client.send(req))
-        .timeout(const Duration(minutes: 5));
-    if (res.statusCode != 200) {
-      throw CloudException('Upload failed (HTTP ${res.statusCode})');
-    }
-    return (jsonDecode(res.body) as List).first as String;
-  }
-
-  /// Calls a Gradio endpoint that takes one audio file and returns its outputs.
-  Future<List<dynamic>> _call(String api, String serverPath,
-      {Duration timeout = const Duration(minutes: 20)}) async {
-    final base = await _resolveBaseUrl();
-    final callUrl = '$base/gradio_api/call/$api';
-    final start = await _client.post(
-      Uri.parse(callUrl),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({
-        'data': [
-          {'path': serverPath, 'meta': {'_type': 'gradio.FileData'}}
-        ]
-      }),
-    );
-    if (start.statusCode != 200) {
-      throw CloudException('$api: request failed (HTTP ${start.statusCode})');
-    }
-    final eventId = jsonDecode(start.body)['event_id'];
-
-    final res = await _client.send(http.Request('GET', Uri.parse('$callUrl/$eventId')));
-    if (res.statusCode != 200) {
-      throw CloudException('$api: stream failed (HTTP ${res.statusCode})');
-    }
-
-    String event = '';
-    final lines = res.stream.transform(utf8.decoder).transform(const LineSplitter());
-    await for (final line in lines.timeout(timeout)) {
-      if (line.startsWith('event:')) {
-        event = line.substring(6).trim();
-      } else if (line.startsWith('data:')) {
-        final payload = line.substring(5).trim();
-        if (event == 'error') {
-          throw CloudException('$api: server error ${payload == 'null' ? '' : payload}'.trim());
+        final data = jsonDecode(response.body);
+        if (data is Map &&
+            data['service'] == 'Stem Studio' &&
+            data['api_version'] == 1) {
+          return;
         }
-        if (event == 'complete') {
-          final data = jsonDecode(payload);
-          if (data is List) return data;
-          throw CloudException('$api: unexpected response');
-        }
+      } on FormatException {
+        // Not the processing API, even if it served an HTML page successfully.
       }
     }
-    throw CloudException('$api: connection closed before a result arrived');
-  }
-
-  Future<SeparationResult> separate(String serverPath) async {
-    final out = await _call('separate_audio', serverPath);
-    final data = out.isNotEmpty && out.first is Map ? Map<String, dynamic>.from(out.first) : null;
-    if (data == null) throw CloudException('Separation returned no data');
-    if (data['error'] != null) throw CloudException(data['error'].toString());
-
-    final raw = (data['streams'] ?? data['stems'] ?? {}) as Map;
-    final stems = <String, String>{
-      for (final e in raw.entries)
-        if (e.value is String) e.key.toString().toLowerCase(): _absolute(e.value as String),
-    };
-    if (stems.isEmpty) throw CloudException('Separation returned no stems');
-
-    return SeparationResult(
-      taskId: data['task_id']?.toString() ?? '',
-      stems: stems,
-      key: data['key'] is Map ? Map<String, dynamic>.from(data['key']) : null,
-      chords: data['chords'] is List ? data['chords'] : const [],
-      structure: data['structure'] is List ? data['structure'] : const [],
+    throw CloudException(
+      'This server does not support automatic upload cleanup yet. Update the Stem Studio server or try again later.',
     );
   }
 
-  /// Analysis for backends that predate the combined `separate_audio` result.
-  Future<({Map<String, dynamic>? key, List<dynamic> chords, List<dynamic> structure})>
-      legacyAnalysis(String serverPath) async {
-    Future<List<dynamic>> safe(String api) =>
-        _call(api, serverPath, timeout: const Duration(minutes: 5)).catchError((_) => <dynamic>[]);
-    final r = await Future.wait([
-      safe('detect_key'),
-      safe('extract_chords'),
-      safe('analyze_advanced_metrics'),
-    ]);
-    final key = r[0].isNotEmpty && r[0].first is Map ? Map<String, dynamic>.from(r[0].first) : null;
-    final chords = r[1].isNotEmpty && r[1].first is List ? r[1].first as List : const [];
-    final metrics = r[2].isNotEmpty && r[2].first is Map ? r[2].first as Map : const {};
-    return (
-      key: key?['key_name'] != null ? key : null,
-      chords: chords,
-      structure: metrics['structure'] is List ? metrics['structure'] as List : const [],
-    );
-  }
-
-  /// Downloads a stem to [dir] and returns the local path.
-  Future<String> download(String url, Directory dir, String name) async {
-    final uri = Uri.parse(url);
-    var ext = p.extension(uri.path);
-    if (ext.isEmpty) ext = '.mp3';
-    final file = File(p.join(dir.path, '$name$ext'));
-    final res = await _client.send(http.Request('GET', uri));
-    if (res.statusCode != 200) {
-      throw CloudException('Download of $name failed (HTTP ${res.statusCode})');
+  Future<SeparationResult> separate(String filePath) async {
+    await checkReady();
+    final file = File(filePath);
+    final length = await file.length();
+    if (length == 0 || length > _uploadLimit) {
+      throw CloudException('Choose a non-empty audio file under 80 MB.');
     }
-    final sink = file.openWrite();
+    final req = http.StreamedRequest('POST', _url('/api/v1/separations'))
+      ..followRedirects = false
+      ..headers['Content-Type'] = 'application/octet-stream'
+      ..contentLength = length;
+    final transfer = () async {
+      try {
+        await req.sink.addStream(file.openRead());
+      } finally {
+        await req.sink.close();
+      }
+    }();
+    final responses = await Future.wait<Object?>([
+      _client.send(req).then(http.Response.fromStream),
+      transfer,
+    ]).timeout(const Duration(minutes: 18));
+    final res = responses.first as http.Response;
+    Object? decoded;
     try {
-      await res.stream.pipe(sink).timeout(const Duration(minutes: 5));
+      decoded = jsonDecode(res.body);
+    } on FormatException {
+      throw CloudException(
+        'The server returned an unreadable response (HTTP ${res.statusCode}).',
+      );
+    }
+    if (res.statusCode != 200 || decoded is! Map) {
+      final detail = decoded is Map ? decoded['detail'] : null;
+      throw CloudException(
+        detail is String
+            ? detail
+            : 'Separation failed (HTTP ${res.statusCode}).',
+      );
+    }
+    final taskId = decoded['task_id'];
+    final raw = decoded['streams'];
+    if (taskId is! String || !_idPattern.hasMatch(taskId) || raw is! Map) {
+      throw CloudException('The server returned an invalid result.');
+    }
+    try {
+      final stems = <String, Uri>{};
+      for (final name in _stemNames) {
+        final expected = '/stream/$taskId/$name.mp3';
+        if (raw[name] == expected) stems[name] = _url(expected);
+      }
+      if (_stemNames.take(6).any((name) => !stems.containsKey(name))) {
+        throw CloudException('The server did not return all six stems.');
+      }
+      return SeparationResult(
+        taskId: taskId,
+        stems: stems,
+        key: decoded['key'] is Map
+            ? Map<String, dynamic>.from(decoded['key'])
+            : null,
+        chords: decoded['chords'] is List ? decoded['chords'] : const [],
+        structure: decoded['structure'] is List
+            ? decoded['structure']
+            : const [],
+      );
     } catch (_) {
-      await sink.close();
+      await cleanup(taskId);
       rethrow;
     }
-    return file.path;
   }
 
-  /// Best-effort removal of the server-side files for [taskId].
-  void cleanup(String taskId) {
-    if (taskId.isEmpty) return;
-    _client.delete(Uri.parse('$baseUrl/cleanup/$taskId')).ignore();
+  Future<String> download(Uri url, Directory dir, String name) async {
+    final file = File(p.join(dir.path, '$name.mp3'));
+    final partial = File('${file.path}.part');
+    final req = http.Request('GET', url)..followRedirects = false;
+    final res = await _client.send(req).timeout(const Duration(seconds: 30));
+    if (res.statusCode != 200) {
+      throw CloudException(
+        'Download of $name failed (HTTP ${res.statusCode}).',
+      );
+    }
+    try {
+      await res.stream
+          .timeout(const Duration(seconds: 30))
+          .pipe(partial.openWrite());
+      if (await partial.length() == 0) {
+        throw CloudException('The server returned an empty $name stem.');
+      }
+      await partial.rename(file.path);
+      return file.path;
+    } catch (_) {
+      if (await partial.exists()) await partial.delete();
+      rethrow;
+    }
+  }
+
+  Future<void> cleanup(String taskId) async {
+    if (!_idPattern.hasMatch(taskId)) return;
+    try {
+      final req = http.Request('DELETE', _url('/cleanup/$taskId'))
+        ..followRedirects = false;
+      await _client
+          .send(req)
+          .then(http.Response.fromStream)
+          .timeout(const Duration(seconds: 10));
+    } catch (_) {
+      // A periodic server sweeper removes any leftovers.
+    }
   }
 
   void close() => _client.close();

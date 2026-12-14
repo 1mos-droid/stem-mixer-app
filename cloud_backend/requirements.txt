@@ -1,6 +1,6 @@
-demucs
-gradio
-librosa
+demucs==4.1.0
+anyio
+librosa==0.11.0
 numpy
 scipy
 fastapi

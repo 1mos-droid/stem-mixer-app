@@ -102,36 +102,19 @@ class MixerController extends ChangeNotifier {
 
   Future<void> processFile(String inputPath) async {
     if (isProcessing) return;
-    await _unload();
     _set(() {
       isProcessing = true;
       error = null;
-      status = 'Uploading…';
+      status = 'Sending audio for separation…';
     });
-
     try {
-      final serverPath = await _cloud.upload(inputPath);
-
-      _set(() => status = 'Separating stems… (this can take a few minutes)');
-      final result = await _cloud.separate(serverPath);
+      await _unload();
+      final result = await _cloud.separate(inputPath);
       _taskId = result.taskId;
-
-      var key = result.key;
-      var chordList = result.chords;
-      var structure = result.structure;
-      if (key == null && chordList.isEmpty) {
-        _set(() => status = 'Analyzing key and chords…');
-        final legacy = await _cloud.legacyAnalysis(serverPath);
-        key = legacy.key;
-        chordList = legacy.chords;
-        structure = legacy.structure;
-      }
-      _applyAnalysis(key, chordList, structure);
-
+      _applyAnalysis(result.key, result.chords, result.structure);
       await _loadStems(result.stems);
-      _cloud.cleanup(result.taskId); // files are local now; free the server
+      await _cloud.cleanup(result.taskId);
       _taskId = null;
-
       _set(() {
         isLoaded = true;
         status = 'Ready';
@@ -140,7 +123,11 @@ class MixerController extends ChangeNotifier {
       debugPrint('MixerController: $e');
       await _unload();
       _set(() {
-        error = e is SocketException ? 'Network error: could not reach the server.' : e.toString();
+        error = switch (e) {
+          CloudException() => e.message,
+          TimeoutException() => 'The server took too long. Try again with a shorter recording.',
+          _ => 'Could not process that song. Check your connection and try again.',
+        };
         status = 'Something went wrong. Try again.';
       });
     } finally {
@@ -165,7 +152,7 @@ class MixerController extends ChangeNotifier {
 
   /// Stems are downloaded first and played from disk. Seven simultaneous
   /// network streams kept stalling and drifting apart; local files don't.
-  Future<void> _loadStems(Map<String, String> urls) async {
+  Future<void> _loadStems(Map<String, Uri> urls) async {
     final dir = Directory(p.join((await getTemporaryDirectory()).path, 'stems'));
     if (dir.existsSync()) dir.deleteSync(recursive: true);
     dir.createSync(recursive: true);
@@ -176,12 +163,8 @@ class MixerController extends ChangeNotifier {
 
     await Future.wait(wanted.map((t) async {
       final url = urls[t.name.toLowerCase()]!;
-      if (url.endsWith('.m3u8')) {
-        await t.player.setUrl(url); // legacy HLS backend: stream it
-      } else {
-        t.localPath = await _cloud.download(url, dir, t.name.toLowerCase());
-        await t.player.setFilePath(t.localPath!);
-      }
+      t.localPath = await _cloud.download(url, dir, t.name.toLowerCase());
+      await t.player.setFilePath(t.localPath!);
       t.isLoaded = true;
       _set(() => status = 'Downloading stems… ${++done}/${wanted.length}');
     }));
@@ -215,7 +198,7 @@ class MixerController extends ChangeNotifier {
       t.localPath = null;
       await t.player.stop();
     }
-    if (_taskId != null) _cloud.cleanup(_taskId!);
+    if (_taskId != null) await _cloud.cleanup(_taskId!);
     _taskId = null;
     isLoaded = false;
     isPlaying = false;
