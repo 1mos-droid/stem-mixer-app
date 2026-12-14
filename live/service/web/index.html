@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#111418">
+<title>Stem Studio Live</title>
+<style>
+  :root { --bg:#111418; --panel:#1b2027; --line:#2c333d; --text:#e8ecf1; --muted:#8b95a3; --accent:#4cc2ff; --warn:#ffb84c; --bad:#ff5c6c; --ok:#5ce08a; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { margin:0; font:16px/1.35 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); padding:env(safe-area-inset-top) 12px 40px; }
+  h2 { font-size:13px; text-transform:uppercase; letter-spacing:.08em; color:var(--muted); margin:18px 4px 8px; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:12px; }
+  .row { display:flex; gap:8px; align-items:center; }
+  .grow { flex:1; min-width:0; }
+  button { font:inherit; color:var(--text); background:#262d37; border:1px solid var(--line); border-radius:10px; padding:10px 12px; min-height:44px; }
+  button:active { transform:scale(.97); }
+  button.on { background:var(--accent); color:#00131d; border-color:var(--accent); }
+  button.solo.on { background:var(--warn); border-color:var(--warn); }
+  button.mute.on, button.recbtn.on { background:var(--bad); border-color:var(--bad); color:#fff; }
+  button.big { font-size:22px; min-width:72px; }
+  button:disabled { opacity:.4; }
+  select, input[type=text], input[type=number] { font:inherit; color:var(--text); background:#262d37; border:1px solid var(--line); border-radius:10px; padding:10px; min-height:44px; width:100%; }
+  input[type=range] { width:100%; accent-color:var(--accent); height:32px; }
+  .time { font-variant-numeric:tabular-nums; color:var(--muted); font-size:14px; }
+  .bar { display:flex; gap:6px; align-items:center; padding:8px 4px; font-size:13px; color:var(--muted); flex-wrap:wrap; }
+  .dot { width:9px; height:9px; border-radius:50%; background:var(--bad); display:inline-block; margin-right:4px; }
+  .dot.ok { background:var(--ok); }
+  .track { display:grid; grid-template-columns:70px 1fr 48px 48px; gap:8px; align-items:center; padding:6px 0; border-bottom:1px solid var(--line); }
+  .track:last-child { border-bottom:0; }
+  .track .name { font-weight:600; text-transform:capitalize; overflow:hidden; text-overflow:ellipsis; }
+  .track .db { font-size:11px; color:var(--muted); font-variant-numeric:tabular-nums; }
+  .meter { height:4px; background:#262d37; border-radius:2px; overflow:hidden; margin-top:-4px; }
+  .meter i { display:block; height:100%; background:var(--ok); width:0; transition:width .1s; }
+  .notice { margin:10px 0; padding:10px 12px; border-radius:10px; background:#2b2a1d; color:var(--warn); font-size:14px; }
+  .notice.error { background:#2d1a1e; color:var(--bad); }
+  .notice.info { background:#17262f; color:var(--accent); }
+  .list > div { display:flex; gap:8px; align-items:center; padding:6px 0; border-bottom:1px solid var(--line); }
+  .list > div:last-child { border-bottom:0; }
+  .small { font-size:13px; color:var(--muted); }
+  .warnText { color:var(--warn); }
+  .badText { color:var(--bad); }
+  #pair { max-width:380px; margin:12vh auto 0; text-align:center; }
+  #pair input { text-align:center; font-size:32px; letter-spacing:.25em; }
+  .hidden { display:none !important; }
+  .loopbar { position:relative; height:6px; background:#262d37; border-radius:3px; margin:4px 0 0; }
+  .loopbar i { position:absolute; top:0; height:100%; background:var(--warn); opacity:.7; border-radius:3px; }
+</style>
+</head>
+<body>
+
+<div id="pair" class="hidden">
+  <h1>Stem Studio Live</h1>
+  <p class="small">On the laptop, open <b>localhost:8765/pair-code</b> (or look in the service log) and type the code here.</p>
+  <p><input id="pairCode" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="000000"></p>
+  <p><input id="pairName" type="text" placeholder="Name for this phone (optional)"></p>
+  <p><button id="pairBtn" class="on" style="width:100%">Pair this phone</button></p>
+  <p id="pairErr" class="small" style="color:var(--bad)"></p>
+</div>
+
+<div id="app" class="hidden">
+  <div class="bar">
+    <span><span id="dotLink" class="dot"></span>Laptop</span>
+    <span><span id="dotEngine" class="dot"></span>Audio engine</span>
+    <span class="grow"></span>
+    <span id="devInfo"></span>
+  </div>
+  <div id="notice" class="notice hidden"></div>
+
+  <div class="panel">
+    <div class="row"><select id="songSel" class="grow"></select></div>
+    <div id="versions" class="row" style="margin-top:8px; flex-wrap:wrap"></div>
+    <div id="loadingMsg" class="small hidden" style="margin-top:8px">Loading…</div>
+  </div>
+
+  <h2>Transport</h2>
+  <div class="panel">
+    <input id="pos" type="range" min="0" max="1" step="0.01" value="0" aria-label="Position">
+    <div class="loopbar"><i id="loopShade"></i></div>
+    <div class="row time" style="margin:6px 2px 10px"><span id="tPos">0:00.0</span><span class="grow"></span><span id="tDur">0:00</span></div>
+    <div class="row">
+      <button id="back" class="grow">−5 s</button>
+      <button id="play" class="big grow">▶</button>
+      <button id="fwd" class="grow">+5 s</button>
+    </div>
+  </div>
+
+  <h2>Loop</h2>
+  <div class="panel">
+    <div class="row">
+      <button id="setA" class="grow">Start here</button>
+      <button id="setB" class="grow">End here</button>
+      <button id="loopOn" class="grow">Loop off</button>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <input id="loopA" type="number" step="0.1" min="0" class="grow" aria-label="Loop start in seconds">
+      <input id="loopB" type="number" step="0.1" min="0" class="grow" aria-label="Loop end in seconds">
+      <button id="loopApply">Set</button>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <input id="loopName" type="text" placeholder="Name, e.g. Chorus" class="grow">
+      <button id="loopSave">Save</button>
+    </div>
+    <div id="loops" class="list" style="margin-top:6px"></div>
+  </div>
+
+  <h2>Mixer</h2>
+  <div class="panel">
+    <div id="tracks"></div>
+    <div class="track">
+      <div class="name">Master</div>
+      <div><input id="master" type="range" min="0" max="1.4" step="0.01" aria-label="Master"><div class="db" id="masterDb"></div></div>
+      <div></div>
+      <button id="resetMix" class="small">Reset</button>
+    </div>
+  </div>
+
+  <div id="practicePanel" class="hidden">
+    <h2>Practice version</h2>
+    <div class="panel" id="practice"></div>
+  </div>
+
+  <div id="recPanel" class="hidden">
+    <h2>Record</h2>
+    <div class="panel" id="rec"></div>
+  </div>
+
+  <div id="jobsPanel" class="hidden">
+    <h2>Separation queue</h2>
+    <div class="panel" id="jobs"></div>
+  </div>
+
+  <div class="bar" id="counters"></div>
+</div>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+let S = null;              // latest state from the laptop
+let es = null;
+let lastMsg = 0;
+const dragging = {};       // controls being touched right now are not overwritten
+
+function fmt(t, tenths) {
+  if (!isFinite(t) || t < 0) t = 0;
+  const m = Math.floor(t / 60), s = t - m * 60;
+  return m + ":" + (tenths ? s.toFixed(1).padStart(4, "0") : String(Math.floor(s)).padStart(2, "0"));
+}
+function db(g) { return g <= 0.0001 ? "−∞ dB" : (20 * Math.log10(g)).toFixed(1) + " dB"; }
+function esc(s) { return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c])); }
+function keyed(el, key, build) { if (el.dataset.k !== key) { el.dataset.k = key; build(); } }
+
+async function cmd(c) {
+  try {
+    const r = await fetch("/api/cmd", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(c) });
+    if (r.status === 401) return showPair();
+    const j = await r.json();
+    if (!j.ok) flash(j.error, "error");
+    return j;
+  } catch (e) { flash("Can't reach the laptop. Playback keeps going there; this page reconnects on its own.", "warn"); }
+}
+
+// Fader moves go out at most every 50 ms and always end on the final value.
+const throttles = {};
+function throttled(key, make) {
+  const t = throttles[key] || (throttles[key] = { busy: false, next: null });
+  t.next = make;
+  if (t.busy) return;
+  const run = async () => {
+    if (!t.next) { t.busy = false; return; }
+    const m = t.next; t.next = null; t.busy = true;
+    await cmd(m());
+    setTimeout(run, 50);
+  };
+  run();
+}
+
+let flashTimer = null;
+function flash(text, level) {
+  const n = $("notice");
+  n.textContent = text; n.className = "notice " + (level || "warn");
+  clearTimeout(flashTimer);
+  flashTimer = setTimeout(() => n.classList.add("hidden"), 6000);
+}
+
+function showPair() {
+  if (es) { es.close(); es = null; }
+  $("app").classList.add("hidden"); $("pair").classList.remove("hidden");
+}
+$("pairBtn").onclick = async () => {
+  $("pairErr").textContent = "";
+  const r = await fetch("/api/pair", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code: $("pairCode").value.trim(), name: $("pairName").value.trim() }) }).catch(() => null);
+  const j = r ? await r.json().catch(() => ({})) : {};
+  if (j.ok) start(); else $("pairErr").textContent = j.error || "Pairing failed";
+};
+
+function start() {
+  $("pair").classList.add("hidden"); $("app").classList.remove("hidden");
+  if (es) es.close();
+  // EventSource reconnects by itself after Wi-Fi drops or the phone sleeps.
+  // Every connection starts with the full state, so nothing is missed.
+  es = new EventSource("/api/events");
+  es.onmessage = ev => { lastMsg = Date.now(); S = JSON.parse(ev.data); render(); };
+  es.onerror = async () => {
+    const r = await fetch("/api/state").catch(() => null);
+    if (r && r.status === 401) showPair();
+  };
+}
+setInterval(() => { $("dotLink").classList.toggle("ok", Date.now() - lastMsg < 3000); }, 500);
+document.addEventListener("visibilitychange", () => { if (!document.hidden && Date.now() - lastMsg > 3000) start(); });
+
+function hold(el, key) {
+  const down = () => dragging[key] = true;
+  const up = () => setTimeout(() => delete dragging[key], 400);
+  el.addEventListener("pointerdown", down);
+  el.addEventListener("touchstart", down, { passive: true });
+  el.addEventListener("pointerup", up); el.addEventListener("touchend", up); el.addEventListener("change", up);
+}
+
+function eng() { return S && S.engine; }
+function pos() { return eng() ? eng().position : 0; }
+
+$("play").onclick = () => cmd({ op: "toggle" });
+$("back").onclick = () => cmd({ op: "seek", seconds: Math.max(0, pos() - 5) });
+$("fwd").onclick = () => cmd({ op: "seek", seconds: pos() + 5 });
+hold($("pos"), "pos");
+$("pos").onchange = e => cmd({ op: "seek", seconds: +e.target.value });
+$("pos").oninput = e => { $("tPos").textContent = fmt(+e.target.value, true); };
+
+function loopState() { const s = S && S.song; return s ? { a: s.loop.start, b: s.loop.end, on: s.loop_enabled } : { a: 0, b: 0, on: false }; }
+function setLoop(a, b, on) { if (b > a) cmd({ op: "loop", start: a, end: b, enabled: on }); else flash("Set the loop start before its end.", "warn"); }
+$("setA").onclick = () => { const l = loopState(); const a = pos(); const d = eng() ? eng().duration : a + 8; setLoop(a, l.b > a ? l.b : Math.min(a + 8, d), l.on); };
+$("setB").onclick = () => { const l = loopState(); setLoop(l.a, pos(), true); };
+$("loopOn").onclick = () => { const l = loopState(); setLoop(l.a, l.b, !l.on); };
+$("loopApply").onclick = () => { const l = loopState(); setLoop(+$("loopA").value, +$("loopB").value, l.on); };
+$("loopSave").onclick = () => { const l = loopState(); cmd({ op: "loop_save", name: $("loopName").value.trim(), start: l.a, end: l.b }); $("loopName").value = ""; };
+["loopA", "loopB", "loopName"].forEach(id => { $(id).onfocus = () => dragging[id] = true; $(id).onblur = () => delete dragging[id]; });
+
+$("songSel").onchange = e => { if (e.target.value) cmd({ op: "song", song: e.target.value }); };
+hold($("master"), "master");
+$("master").oninput = e => { $("masterDb").textContent = db(+e.target.value); throttled("master", () => ({ op: "master", value: +e.target.value })); };
+$("resetMix").onclick = () => cmd({ op: "reset_mix" });
+
+let trackKey = "";
+function buildTracks(names) {
+  const box = $("tracks"); box.innerHTML = "";
+  names.forEach(n => {
+    const row = document.createElement("div"); row.className = "track";
+    row.innerHTML = `<div class="name">${esc(n)}</div>
+      <div><input type="range" min="0" max="2" step="0.01" aria-label="${esc(n)} level"><div class="meter"><i></i></div><div class="db"></div></div>
+      <button class="mute">M</button><button class="solo">S</button>`;
+    box.appendChild(row);
+    const g = row.querySelector("input");
+    row._els = { g, meter: row.querySelector(".meter i"), db: row.querySelector(".db"), mute: row.querySelector(".mute"), solo: row.querySelector(".solo") };
+    hold(g, "g:" + n);
+    g.oninput = () => { row._els.db.textContent = db(+g.value); throttled("g:" + n, () => ({ op: "gain", track: n, value: +g.value })); };
+    row._els.mute.onclick = () => cmd({ op: "mute", track: n, on: !row._els.mute.classList.contains("on") });
+    row._els.solo.onclick = () => cmd({ op: "solo", track: n, on: !row._els.solo.classList.contains("on") });
+  });
+}
+
+function render() {
+  const e = eng(), song = S.song;
+  $("dotEngine").classList.toggle("ok", !!S.engine_connected && !!e);
+  if (S.notice && Date.now() - Date.parse(S.notice.at) < 8000 && S.notice.text !== render.lastNotice) {
+    render.lastNotice = S.notice.text; flash(S.notice.text, S.notice.level);
+  }
+
+  const sel = $("songSel");
+  keyed(sel, JSON.stringify(S.songs) + (song ? song.id : ""), () => {
+    sel.innerHTML = (song ? "" : `<option value="">Choose a song…</option>`) +
+      (S.songs || []).map(s => `<option value="${esc(s.id)}"${song && s.id === song.id ? " selected" : ""}>${esc(s.name)}</option>`).join("");
+  });
+  const vbox = $("versions"), versions = song ? song.versions : [];
+  keyed(vbox, versions.join(",") + "|" + S.version, () => {
+    const label = v => v === "normal" ? "Original speed" : v === "practice75" ? "75% practice" : esc(v);
+    vbox.innerHTML = versions.length > 1 ? versions.map(v => `<button data-v="${esc(v)}" class="${v === S.version ? "on" : ""}">${label(v)}</button>`).join("") : "";
+    vbox.querySelectorAll("button").forEach(b => b.onclick = () => cmd({ op: "version", version: b.dataset.v }));
+  });
+  $("loadingMsg").classList.toggle("hidden", !(S.loading || (e && e.loading)));
+
+  if (!e) {
+    $("devInfo").textContent = S.engine_connected ? "" : "engine not running";
+    $("play").disabled = true;
+    renderExtras(e, song);
+    return;
+  }
+  $("play").disabled = false;
+  $("play").textContent = e.playing ? "❚❚" : "▶";
+  $("play").classList.toggle("on", e.playing);
+  $("devInfo").textContent = e.device ? `${e.device.rate} Hz · ${e.device.frames_per_buffer} frames` : "";
+  const p = $("pos");
+  p.max = Math.max(0.01, e.duration);
+  if (!dragging.pos) { p.value = e.position; $("tPos").textContent = fmt(e.position, true); }
+  $("tDur").textContent = fmt(e.duration);
+
+  if (song) {
+    const l = song.loop, on = song.loop_enabled && l.end > l.start;
+    $("loopOn").textContent = on ? "Loop on" : "Loop off";
+    $("loopOn").classList.toggle("on", on);
+    if (!dragging.loopA) $("loopA").value = l.end > l.start ? l.start.toFixed(1) : "";
+    if (!dragging.loopB) $("loopB").value = l.end > l.start ? l.end.toFixed(1) : "";
+    const shade = $("loopShade");
+    if (l.end > l.start && e.duration > 0) { shade.style.left = (100 * l.start / e.duration) + "%"; shade.style.width = (100 * (l.end - l.start) / e.duration) + "%"; shade.style.opacity = on ? .8 : .25; }
+    else shade.style.width = 0;
+    const box = $("loops");
+    keyed(box, JSON.stringify(song.loops), () => {
+      box.innerHTML = (song.loops || []).map((x, i) => `<div><span class="grow">${esc(x.name)} <span class="small">${fmt(x.start, true)}–${fmt(x.end, true)}</span></span><button data-use="${i}">Play</button><button data-del="${i}" aria-label="Delete">✕</button></div>`).join("");
+      box.querySelectorAll("[data-use]").forEach(b => b.onclick = () => cmd({ op: "loop_use", index: +b.dataset.use }));
+      box.querySelectorAll("[data-del]").forEach(b => b.onclick = () => { if (confirm("Delete this loop?")) cmd({ op: "loop_delete", index: +b.dataset.del }); });
+    });
+  }
+
+  // The engine's own values are shown, because that is what you hear.
+  const names = (e.tracks || []).map(t => t.name);
+  if (names.join() !== trackKey) { trackKey = names.join(); buildTracks(names); }
+  const rows = $("tracks").children;
+  (e.tracks || []).forEach((t, i) => {
+    const r = rows[i] && rows[i]._els; if (!r) return;
+    if (!dragging["g:" + t.name]) { r.g.value = t.gain; r.db.textContent = db(t.gain); }
+    r.mute.classList.toggle("on", t.mute);
+    r.solo.classList.toggle("on", t.solo);
+    r.meter.style.width = Math.min(100, 100 * Math.sqrt(t.peak)) + "%";
+  });
+  if (!dragging.master) { $("master").value = e.master; $("masterDb").textContent = db(e.master); }
+
+  const c = e.counters || {};
+  $("counters").textContent = `Dropouts: ${c.output_underflows || 0} out, ${c.input_overflows || 0} in · late blocks ${c.late_callbacks || 0} · limiter ${c.limiter_frames || 0} · CPU ${((c.cpu_load || 0) * 100).toFixed(0)}%`;
+
+  renderExtras(e, song);
+}
+
+/* EXTRAS */
+function renderExtras(e, song) {}
+
+fetch("/api/state").then(r => r.status === 401 ? showPair() : start()).catch(() => start());
+</script>
+</body>
+</html>
